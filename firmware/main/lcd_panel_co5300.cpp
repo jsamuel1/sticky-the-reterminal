@@ -84,6 +84,7 @@ const co5300_lcd_init_cmd_t kInitCmds[] = {
 esp_lcd_panel_io_handle_t s_io = nullptr;
 esp_lcd_panel_handle_t s_panel = nullptr;
 SemaphoreHandle_t s_done = nullptr;   // one give per finished colour transfer
+bool s_bus_up = false;
 
 bool IRAM_ATTR on_color_done(esp_lcd_panel_io_handle_t, esp_lcd_panel_io_event_data_t *,
                              void *)
@@ -101,7 +102,21 @@ int probe_x_gap()
     return cst ? kXGapCst816 : 0;
 }
 
-esp_err_t init(size_t max_transfer_bytes)
+// Frees whatever bring_up() created, newest first, so a failed init leaves
+// the SPI host free and a later init can start from scratch.
+void unwind()
+{
+    if (s_panel != nullptr) esp_lcd_panel_del(s_panel);
+    if (s_io != nullptr) esp_lcd_panel_io_del(s_io);
+    if (s_done != nullptr) vSemaphoreDelete(s_done);
+    if (s_bus_up) spi_bus_free(kHost);
+    s_panel = nullptr;
+    s_io = nullptr;
+    s_done = nullptr;
+    s_bus_up = false;
+}
+
+esp_err_t bring_up(size_t max_transfer_bytes)
 {
     // CO5300_PANEL_BUS_QSPI_CONFIG, with every unused line spelled -1 (a
     // zeroed field is GPIO0 = BOOT).
@@ -118,6 +133,7 @@ esp_err_t init(size_t max_transfer_bytes)
     bus.max_transfer_sz = static_cast<int>(max_transfer_bytes);
     bus.flags = SPICOMMON_BUSFLAG_MASTER | SPICOMMON_BUSFLAG_QUAD;
     ESP_RETURN_ON_ERROR(spi_bus_initialize(kHost, &bus, SPI_DMA_CH_AUTO), kTag, "qspi bus");
+    s_bus_up = true;
 
     s_done = xSemaphoreCreateCounting(8, 0);
     if (s_done == nullptr) return ESP_ERR_NO_MEM;
@@ -158,6 +174,13 @@ esp_err_t init(size_t max_transfer_bytes)
              CONFIG_TINY_LCD_SPI_MHZ, kWidth, kHeight, x_gap,
              x_gap ? "CST816S-class touch at 0x15" : "no touch at 0x15");
     return ESP_OK;
+}
+
+esp_err_t init(size_t max_transfer_bytes)
+{
+    const esp_err_t err = bring_up(max_transfer_bytes);
+    if (err != ESP_OK) unwind();
+    return err;
 }
 
 esp_err_t draw(int y0, int y1, const uint16_t *px)
