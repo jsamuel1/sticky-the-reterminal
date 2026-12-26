@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import array
 import base64
+import contextlib
 import fcntl
 import functools
 import json
@@ -30,6 +31,7 @@ import zlib
 REPO = pathlib.Path(__file__).resolve().parents[2]
 BOARDS = ("reterminal", "fnk0104s", "amoled18")
 RATE = 16000
+EPOCH = 1792845296  # 2026-10-24 12:34:56Z, main.cpp's default clock inputs
 
 
 class VdevError(RuntimeError):
@@ -145,6 +147,8 @@ class Device:
         self.inputs = dict(inputs or {})
         self.networks: list[dict] = []
         self.link = True
+        self._mic: dict | None = None         # the fixture playing into the microphone
+        self._mic_host = False
         self.log_level = 3 if log else 0
         self.events: list[dict] = []
         self.resets: list[dict] = []
@@ -156,44 +160,65 @@ class Device:
         self._start("poweron")
 
     # -- process ---------------------------------------------------------------
-    def _start(self, reset: str, wake: str = "none", ext1: int = 0):
+    def _start(self, reset: str, wake: str = "none", ext1: int = 0, slept_s: float = 0):
         self._err = open(self.state_dir / "stderr.txt", "a+")
         # Coroutine stacks defeat LeakSanitizer; leaks are counted by mem.cpp.
         env = {"ASAN_OPTIONS": "detect_leaks=0:detect_stack_use_after_return=0", **os.environ}
         self.proc = subprocess.Popen(
-            [str(self.bin), "--state", str(self.state_dir), "--reset", reset, "--wake", wake, "--ext1", str(ext1)],
+            [str(self.bin), "--state", str(self.state_dir), "--reset", reset, "--wake", wake, "--ext1", str(ext1),
+             "--slept-us", str(int(slept_s * 1e6))],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._err, env=env, text=True, encoding="utf-8", errors="replace")
         self.t_us = 0
         self.asleep = None
         self._up = False
         self.info = self._read()
         self.events.append(self.info)
+        if self.on_event:
+            self.on_event(self.info)
         # The world outside the board is what it was before the reset.
         if self.inputs:
             self._cmd("set", inputs=self.inputs)
         self._cmd("wifi", networks=self.networks, link=self.link)
         if self.log_level != 3:
             self._cmd("log", level=self.log_level)
+        if self._mic:
+            self._cmd("mic", **self._mic)
+        if self._mic_host:
+            self._cmd("mic", host=True)
 
     def _read(self) -> dict:
         line = self.proc.stdout.readline()
         if not line:
-            code = self.proc.wait()
-            self._err.seek(0)
-            raise VdevError(f"{self.board} died with status {code}\n{self._err.read()[-4000:]}")
+            raise self._died()
         return json.loads(line)
+
+    def _write(self, message: dict):
+        try:
+            self.proc.stdin.write(json.dumps(message) + "\n")
+            self.proc.stdin.flush()
+        except BrokenPipeError:
+            raise self._died() from None
+
+    def _died(self) -> VdevError:
+        code = self.proc.wait()
+        self._err.seek(0)
+        return VdevError(f"{self.board} died with status {code}\n{self._err.read()[-4000:]}")
+
+    def _hang_up(self):
+        self.proc.wait()
+        for f in (self.proc.stdin, self.proc.stdout, self._err):
+            with contextlib.suppress(BrokenPipeError):  # what a dead process never read
+                f.close()
 
     def _cmd(self, cmd: str, **kw) -> dict:
         if self.asleep is not None:
             raise VdevError(f"{self.board} is in deep sleep; wake it first")
-        self.proc.stdin.write(json.dumps({"cmd": cmd, **kw}) + "\n")
-        self.proc.stdin.flush()
+        self._write({"cmd": cmd, **kw})
         while True:
             ev = self._read()
             kind = ev.get("event")
             if kind == "http":
-                self.proc.stdin.write(json.dumps(self.backend.handle(ev)) + "\n")
-                self.proc.stdin.flush()
+                self._write(self.backend.handle(ev))
                 continue
             if kind is None:
                 self.t_us = ev.get("t_us", self.t_us)
@@ -209,41 +234,42 @@ class Device:
                 return {"ok": True, "reset": ev["reason"], "hit": False}
 
     def _after_reset(self, ev: dict):
-        self.proc.wait()
-        self.proc.stdin.close()
-        self.proc.stdout.close()
-        self._err.close()
+        self._hang_up()
         self.resets.append(ev)
-        up = ev["t_us"] / 1e6
-        self.inputs["rtc_epoch"] = ev["rtc_epoch"] + up
+        self.inputs["rtc_epoch"] = ev["rtc_epoch"]  # the firmware may have set the chip
         self.inputs["rtc_valid"] = ev["rtc_valid"]
-        self.inputs["world_epoch"] = self.inputs.get("world_epoch", 1792845296) + up
+        self._pass(ev["t_us"] / 1e6)
         if ev["reason"] == "deepsleep":
             self.asleep = ev
         else:
             self._start(ev["reason"])
 
-    def power_cycle(self):
-        """Cut the power: RAM and RTC memory go, flash, the card and e-ink stay."""
+    def _pass(self, seconds: float):
+        """Clocks outside the processor run on: the clock chip and the true time."""
+        for k in ("rtc_epoch", "world_epoch"):
+            self.inputs[k] = self.inputs.get(k, EPOCH) + seconds
+
+    def power_cycle(self, off_s: float = 0):
+        """Cut the power for `off_s`: RAM and RTC memory go. Flash, the card, e-ink
+        and the battery-backed clock chip stay. Also restarts a device that died."""
         if self.asleep is None:
-            self._cmd("save")
-            self.proc.kill()
-            self.proc.wait()
-            self.proc.stdin.close()
-            self.proc.stdout.close()
-            self._err.close()
+            if self.proc.poll() is None:
+                r = self._cmd("save")
+                self.inputs.update(rtc_epoch=r["rtc_epoch"], rtc_valid=r["rtc_valid"])
+                self.proc.kill()
+            self._pass(self.t_us / 1e6)
+            self._hang_up()
+        self._pass(off_s)
         self._start("poweron")
 
     def close(self):
-        if self.proc and self.proc.poll() is None:
-            try:
-                self._cmd("quit")
-            except (VdevError, BrokenPipeError):
-                self.proc.kill()
-            self.proc.wait()
-            self.proc.stdin.close()
-            self.proc.stdout.close()
-            self._err.close()
+        if self.proc and self.asleep is None and not self._err.closed:
+            if self.proc.poll() is None:
+                try:
+                    self._cmd("quit")
+                except VdevError:
+                    self.proc.kill()
+            self._hang_up()
         if self._own:
             shutil.rmtree(self.state_dir, ignore_errors=True)
 
@@ -275,22 +301,25 @@ class Device:
             left -= (self.resets[-1]["t_us"] - before) / 1000
         raise VdevError(f"{self.board}: {text!r} not seen within {ms} ms\n" + "\n".join(self.logs()[-25:]))
 
-    def wake(self, by: str = "ok"):
-        """Leave deep sleep: a button name, or "timer"."""
+    def wake(self, by: str = "ok", after_s: float = 0):
+        """Leave deep sleep: a button name `after_s` into it, or "timer" when that fires."""
         if self.asleep is None:
             raise VdevError("not asleep")
         d = self.asleep["detail"]
+        timer_s = d["wake_timer_us"] / 1e6
         if by == "timer":
-            if not d["wake_timer_us"]:
+            if not timer_s:
                 raise VdevError("no timer wake is armed")
-            for k in ("rtc_epoch", "world_epoch"):
-                self.inputs[k] += d["wake_timer_us"] / 1e6
-            self._start("deepsleep", "timer")
+            self._pass(timer_s)
+            self._start("deepsleep", "timer", slept_s=timer_s)
             return
         pin = self.info["buttons"][by]
         if pin not in d["wake_pins"]:
             raise VdevError(f"{by} (GPIO{pin}) is not a wake pin: {d['wake_pins']}")
-        self._start("deepsleep", "ext1", 1 << pin)
+        if timer_s and after_s >= timer_s:
+            raise VdevError(f"the timer woke it after {timer_s} s")
+        self._pass(after_s)
+        self._start("deepsleep", "ext1", 1 << pin, slept_s=after_s)
 
     def boot(self, ms: float = 60000):
         """Run until this boot reaches the bench console (the end of app_main)."""
@@ -305,6 +334,9 @@ class Device:
     def fault(self, name: str, count: int = 1, after: int = 0):
         """Fail `count` uses after letting `after` pass; -1 = until cleared, 0 = clear."""
         self._cmd("fault", name=name, count=count, after=after)
+
+    def clear_faults(self):
+        self._cmd("fault", name="*", count=0)
 
     def wifi(self, networks: list[dict] | None = None, link: bool | None = None):
         if networks is not None:
@@ -347,25 +379,67 @@ class Device:
         self.touch(False, x1, y1)
         self.run(90 + settle)
 
-    def tap_id(self, button_id: str, settle: float = 200):
-        """Tap the centre of a published region by its id."""
-        for r in self.state()["regions"]:
+    def region(self, button_id: str) -> dict:
+        """A published tap region, by id or label."""
+        regions = self.state()["regions"]
+        for r in regions:
             if button_id in (r["id"], r["label"]):
-                self.tap(r["x"] + r["w"] // 2, r["y"] + r["h"] // 2, settle)
-                return
-        raise VdevError(f"no region {button_id!r}: {[r['id'] or r['label'] for r in self.state()['regions']]}")
+                return r
+        raise VdevError(f"no region {button_id!r}: {[r['id'] or r['label'] for r in regions]}")
+
+    def tap_id(self, button_id: str, settle: float = 200):
+        """Tap the centre of a published region."""
+        r = self.region(button_id)
+        self.tap(r["x"] + r["w"] // 2, r["y"] + r["h"] // 2, settle)
+
+    def tap_latency(self, button_id: str, then=None) -> tuple[int, int]:
+        """Tap a card button; virtual us from release to (first changed frame,
+        end of the flash). The first is the moment the inverted button is
+        committed to the simulated glass, before any e-ink BUSY time. The second
+        is when the button has been drawn back. `then` runs at the first."""
+        r = self.region(button_id)
+        x, y = r["x"] + r["w"] // 2, r["y"] + r["h"] // 2
+
+        def on_button(e):
+            return (e.get("event") == "glass" and e["x"] < r["x"] + r["w"] and r["x"] < e["x"] + e["w"]
+                    and e["y"] < r["y"] + r["h"] and r["y"] < e["y"] + e["h"])
+
+        def acked(e):
+            return e.get("event") == "log" and e["msg"].startswith("tap ack ") and f'"{r["label"]}"' in e["msg"]
+
+        def when(text, match) -> int:
+            while True:
+                self.run_until(text, 10000)
+                for e in self.events[seen:]:
+                    if match(e):
+                        return e["t_us"] - t0
+        self._cmd("watch_glass", on=True)
+        try:
+            self.touch(True, x, y)
+            self.run(60)
+            self.touch(False, x, y)
+            t0, seen = self.t_us, len(self.events)
+            first = when('"event":"glass"', on_button)
+            if then:
+                then()
+            return first, when("tap ack ", acked)
+        finally:
+            self._cmd("watch_glass", on=False)
 
     def console(self, line: str):
         self._cmd("console", line=line)
 
-    def card(self, card: dict, ms: float = 5000):
-        """Render a card through the bench console, as tools/render_card.py does."""
+    def card(self, card: dict, ms: float = 5000) -> dict:
+        """Render a card through the bench console, as tools/render_card.py does.
+        Returns the console event that reported it."""
         self.boot()
         self.console(json.dumps(card))
         self.run_until("CARD_RESULT", ms)
-        result = self.of("console")[-1]["text"].split()[1]
+        done = [e for e in self.of("console") if e["text"].startswith("CARD_RESULT")][-1]
+        result = done["text"].split()[1]
         if result != "ESP_OK":
             raise VdevError(f"card refused: {result}")
+        return done
 
     def portal(self, method: str, uri: str, body: str = "") -> dict:
         r = self._cmd("portal", method=method, uri=uri, body=body)
@@ -431,21 +505,39 @@ class Device:
         pathlib.Path(path).write_bytes(png(w, h, rgb))
 
     # -- audio -------------------------------------------------------------------------
+    # What the microphone hears belongs to the room, so it outlasts a reset. A
+    # fixture starts again from its first sample then.
     def mic_wav(self, path: str | os.PathLike, loop: bool = False):
         self._cmd("mic", path=str(path), loop=loop)
+        self._mic = {"path": str(path), "loop": loop}
 
     def mic(self, samples, loop: bool = False):
         path = self.state_dir / "mic.wav"
         write_wav(path, samples)
         self.mic_wav(path, loop)
 
+    def mic_silence(self):
+        """No fixture."""
+        self._cmd("mic")
+        self._mic = None
+
+    def mic_host(self, on: bool):
+        """Listen to mic_live() instead of the fixture. Either way, what was
+        waiting to be heard is thrown away."""
+        self._mic_host = on  # a sleeping or dead device hears it at its next start
+        if self.asleep is None and self.proc.poll() is None:
+            self._cmd("mic", host=on)
+
     def mic_live(self, pcm: bytes):
+        """More 16 kHz s16le from the host microphone; an error while it is off."""
         self._cmd("mic", pcm_b64=base64.b64encode(pcm).decode())
 
-    def speaker(self, clear: bool = False, new_only: bool = False) -> array.array:
-        """Samples that reached the amplifier while it was on (colour boards)."""
+    def speaker(self, clear: bool = False) -> array.array:
+        """What the amplifier has played while it was on (colour boards), silence
+        in an underrun included. The device keeps the newest 60 s; `clear` takes
+        them out, so a long session holds only what nobody has read."""
         path = self.state_dir / "speaker.pcm"
-        self._cmd("speaker", path=str(path), clear=clear, new_only=new_only)
+        self._cmd("speaker", path=str(path), clear=clear)
         a = array.array("h")
         a.frombytes(path.read_bytes())
         return a

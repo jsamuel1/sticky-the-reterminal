@@ -69,7 +69,7 @@ void set_input(const std::string &key, double v);
 // Fault table: skip `after` uses, then fail `count` of them (-1 = until cleared).
 extern bool g_faults_armed;
 bool take_fault(const char *name);
-void set_fault(const std::string &name, int count, int after);
+void set_fault(const std::string &name, int count, int after);  // "*", 0 = clear all
 
 // ---- chips ------------------------------------------------------------------
 struct I2cChip {
@@ -99,6 +99,7 @@ struct Glass {
     bool on = false;
 };
 Glass &glass();
+void glass_watch(bool on);                     // emit "glass" events when pixels change
 void glass_spi(int dc, const uint8_t *d, size_t n);  // SSD1677 byte stream
 void glass_reset_pin(int level);
 std::vector<uint8_t> glass_rgb();              // with brightness/on applied
@@ -107,11 +108,10 @@ bool glass_load(const char *path);
 
 void audio_json(cJSON *obj);
 bool mic_load(const std::string &path, bool loop);
-void mic_push(const int16_t *s, size_t n);
-void mic_clear();
-size_t speaker_take(std::vector<int16_t> &out);
-std::vector<int16_t> const &speaker_all();
-void speaker_clear();
+void mic_clear();                              // no fixture: silence
+void mic_host(bool on);                        // the host microphone, opt-in
+bool mic_push(const int16_t *s, size_t n);     // false while it is off
+std::vector<int16_t> speaker(bool clear);      // what the amplifier has played
 bool pa_on();
 void pa_changed();                             // the amplifier pin may have moved
 
@@ -119,6 +119,7 @@ void wifi_networks(const cJSON *arr);
 void wifi_set_link(bool up);
 cJSON *portal(const std::string &method, const std::string &uri, const std::string &body);
 
+extern int64_t g_slept_us;                     // time in deep sleep before this boot
 double clock_now();                            // the firmware's time()
 void clock_set(double epoch);
 std::string unbase64(const std::string &s);

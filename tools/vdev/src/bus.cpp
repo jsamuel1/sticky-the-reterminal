@@ -137,9 +137,9 @@ Slot *find(VdevI2cBus *b, uint8_t addr) {
         if (s.port == b->port && s.sda == b->sda && s.scl == b->scl && s.addr == addr) return &s;
     return nullptr;
 }
-esp_err_t xfer(VdevI2cBus *b, uint8_t addr, const uint8_t *w, size_t wn, uint8_t *r, size_t rn, int ms) {
-    HostScope hs;
-    Slot *s = find(b, addr);
+// The address phase, the same for a probe and a transfer: does anyone answer?
+// ESP_ERR_NOT_FOUND = NACK.
+esp_err_t address(Slot *s, int ms) {
     const std::string which = s ? std::string("i2c_nack:") + s->chip->name : "";
     if (vdev::take_fault("i2c_timeout") ||
         (s && vdev::take_fault((std::string("i2c_timeout:") + s->chip->name).c_str()))) {
@@ -147,11 +147,18 @@ esp_err_t xfer(VdevI2cBus *b, uint8_t addr, const uint8_t *w, size_t wn, uint8_t
         if (vdev::in_task()) vdev::sleep_us((int64_t)std::max(ms, 0) * 1000);
         return ESP_ERR_TIMEOUT;
     }
-    // IDF v5.4 reports an address NACK as INVALID_STATE on a transfer.
     if (!s || !s->chip->powered() || vdev::take_fault("i2c_nack") || vdev::take_fault(which.c_str())) {
         if (s) ++s->failed;
-        return ESP_ERR_INVALID_STATE;
+        return ESP_ERR_NOT_FOUND;
     }
+    return ESP_OK;
+}
+esp_err_t xfer(VdevI2cBus *b, uint8_t addr, const uint8_t *w, size_t wn, uint8_t *r, size_t rn, int ms) {
+    HostScope hs;
+    Slot *s = find(b, addr);
+    const esp_err_t e = address(s, ms);
+    // IDF v5.4 reports an address NACK as INVALID_STATE on a transfer.
+    if (e != ESP_OK) return e == ESP_ERR_NOT_FOUND ? ESP_ERR_INVALID_STATE : e;
     s->chip->xfer(w, wn, r, rn);
     ++s->ok;
     return ESP_OK;
@@ -189,10 +196,9 @@ esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t b, const i2c_device_
 }
 esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t d) { HostScope hs; delete d; return ESP_OK; }
 esp_err_t i2c_master_bus_reset(i2c_master_bus_handle_t) { return ESP_OK; }
-esp_err_t i2c_master_probe(i2c_master_bus_handle_t b, uint16_t addr, int) {
+esp_err_t i2c_master_probe(i2c_master_bus_handle_t b, uint16_t addr, int ms) {
     HostScope hs;
-    Slot *s = find(b, (uint8_t)addr);
-    return s && s->chip->powered() ? ESP_OK : ESP_ERR_NOT_FOUND;
+    return address(find(b, (uint8_t)addr), ms);
 }
 esp_err_t i2c_master_transmit(i2c_master_dev_handle_t d, const uint8_t *w, size_t n, int ms) { return xfer(d->bus, d->addr, w, n, nullptr, 0, ms); }
 esp_err_t i2c_master_receive(i2c_master_dev_handle_t d, uint8_t *r, size_t n, int ms) { return xfer(d->bus, d->addr, nullptr, 0, r, n, ms); }

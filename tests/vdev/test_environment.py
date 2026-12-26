@@ -1,6 +1,8 @@
 """Sensors, power, clock, storage, memory and the network, including their failures."""
 import base64
+import datetime
 import json
+import struct
 import unittest
 
 from common import BOARDS, COLOUR, LIST, Device, Scenario, each
@@ -36,6 +38,35 @@ class Sensors(Scenario):
             self.assertIsNone(s[k])
         d.fault("i2c_timeout", 0)
         self.assertIsNotNone(json.loads(d.invoke("sensors"))["battery"])
+
+    def test_a_probe_meets_the_same_outage_as_a_transfer(self):
+        """The CO5300 driver picks its column offset by probing for the CST820.
+        Without the answer it takes the other revision's, 16 columns off."""
+        for fault in (None, "i2c_nack:cst820", "i2c_timeout:cst820", "i2c_nack", "i2c_timeout"):
+            with self.subTest(fault=fault), Device("amoled18") as d:
+                if fault:
+                    d.fault(fault, -1)
+                d.boot()
+                d.run(3000)
+                if not fault:
+                    self.assertGlassShowsCanvas(d)
+                    continue
+                self.assertGreater(d.telemetry()["i2c"]["cst820"]["failed"], 0)
+                w, h, glass, _ = d.frame("panel")
+                canvas = d.frame("canvas")[2]
+                row = lambda px, y, a, b: px[(y * w + a) * 3:(y * w + b) * 3]  # noqa: E731
+                self.assertEqual([y for y in range(h) if row(glass, y, 0, w - 16) != row(canvas, y, 16, w)], [])
+                self.assertNotEqual(glass, canvas)
+
+    def test_boot_bus_scan_reports_a_silent_part(self):
+        for b, chip in (("fnk0104s", "ft6336"), ("amoled18", "qmi8658")):
+            for fault, up in ((None, True), (f"i2c_nack:{chip}", False)):
+                with self.subTest(board=b, fault=fault), Device(b) as d:
+                    if fault:
+                        d.fault(fault, -1)
+                    d.boot()
+                    line = next(line for line in d.logs() if "i2c 0x" in line and chip.upper() in line)
+                    self.assertEqual(line.split()[-1], "present" if up else "absent")
 
     def test_corrupt_sample_is_refused(self):
         d = self.device("reterminal")
@@ -86,6 +117,70 @@ class Power(Scenario):
         d.boot()
         log = " ".join(line for line in d.logs() if "clock from rtc" in line)
         self.assertEqual(log.rsplit("clock from rtc: ", 1)[1].split()[0] == "ESP_OK", d.info["caps"]["rtc"])
+
+    def clock_chip(self, d) -> float:
+        """What the board's own clock chip shows, as an epoch."""
+        t = datetime.datetime.fromisoformat(json.loads(d.invoke("sensors"))["rtc"])
+        return t.replace(tzinfo=datetime.timezone.utc).timestamp()
+
+    @each("reterminal", "amoled18")
+    def test_clock_chip_runs_on_without_the_processor(self, d):
+        """No SNTP: the time after each kind of power loss can only come from the chip."""
+        d.set(sntp_ok=0)
+        d.run(120000)
+        shown, at, elapsed = self.clock_chip(d), d.t_us, 0.0
+
+        def check(what):
+            nonlocal shown, at, elapsed
+            now = self.clock_chip(d)
+            self.assertAlmostEqual(now - shown, elapsed + (d.t_us - at) / 1e6, delta=2, msg=what)
+            shown, at, elapsed = now, d.t_us, 0.0
+
+        def cut(off_s):
+            nonlocal at, elapsed
+            elapsed = (d.t_us - at) / 1e6 + off_s
+            d.power_cycle(off_s)
+            at = 0
+            d.boot()
+        cut(0)
+        check("power cycle")
+        cut(3600)
+        check("an hour without power")
+        for by, off_s in (("timer", 600), ("ok", 90)):
+            d.invoke("sleep 600")
+            d.run(20000)
+            elapsed = (d.asleep["t_us"] - at) / 1e6 + off_s
+            d.wake(by, off_s if by == "ok" else 0)
+            at = 0
+            d.boot()
+            check(f"sleep, woken by {by}")
+
+    @each()
+    def test_system_clock_runs_on_in_deep_sleep(self, d):
+        """The processor's own low-power clock, all the FNK0104S has."""
+        d.set(sntp_ok=0)
+        saved = lambda: struct.unpack("d", (d.state_dir / "rtc.bin").read_bytes()[:8])[0]  # noqa: E731
+        for by, off_s in (("timer", 600), ("ok", 90)):
+            d.invoke("sleep 600")
+            d.run(20000)
+            before = saved()
+            d.wake(by, off_s if by == "ok" else 0)
+            d.run(0)
+            d._cmd("save")
+            self.assertAlmostEqual(saved() - before, off_s, delta=1, msg=by)
+            d.boot()
+
+    @each()
+    def test_power_cycle_keeps_the_world(self, d):
+        d.set(battery_mv=3600, battery_percent=31)
+        d.wifi(link=False)
+        d.power_cycle()
+        self.assertEqual({k: d.state()["inputs"][k] for k in ("battery_mv", "battery_percent")},
+                         {"battery_mv": 3600, "battery_percent": 31})
+        n = len(d.backend.requests)
+        d.boot(120000)
+        d.run(30000)
+        self.assertEqual(len(d.backend.requests), n, "the network came back with the power")
 
     def test_first_error_check_failure_is_a_reboot_with_a_reason(self):
         with Device("reterminal") as d:

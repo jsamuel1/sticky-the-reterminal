@@ -40,6 +40,25 @@ class Input(Scenario):
             self.assertNotIn("left", str(d.backend.events))
 
     @each()
+    def test_tap_shows_at_once_and_the_flash_ends_later(self, d):
+        """The two ends of tiny_display_flash_button, which the benchmark reports."""
+        d.card({"type": "text", "card_id": "ask", "title": "t", "body": "b",
+                "buttons": [{"id": "left", "label": "left"}, {"id": "right", "label": "right"}]})
+        r, seen = d.region("right"), []
+
+        def button() -> bytes:
+            w, _, rgb, _ = d.frame("panel")
+            return b"".join(rgb[(y * w + r["x"]) * 3:(y * w + r["x"] + r["w"]) * 3] for y in range(r["y"], r["y"] + r["h"]))
+        before = button()
+        first, done = d.tap_latency("right", then=lambda: seen.append(button()))
+        self.assertNotEqual(seen[0], before, "nothing had changed at the first frame")
+        self.assertEqual(button(), before, "not drawn back at the end")
+        # Touch polling, then a 220 ms hold plus two e-ink waveforms.
+        self.assertLessEqual(first, 100e3)
+        busy = 2 * 400e3 if d.info["caps"]["eink"] else 0
+        self.assertAlmostEqual(done - first, 220e3 + busy, delta=15e3)
+
+    @each()
     def test_swipe_scrolls(self, d):
         d.card(LIST)
         before = d.frame_hash()

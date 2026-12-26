@@ -46,6 +46,7 @@ namespace vdev {
 esp_reset_reason_t g_reset_reason = ESP_RST_POWERON;
 esp_sleep_wakeup_cause_t g_wake_cause = ESP_SLEEP_WAKEUP_UNDEFINED;
 uint64_t g_ext1_status = 0;
+int64_t g_slept_us = 0;
 
 double clock_now() { return g_epoch + now_us() / 1e6; }
 void clock_set(double epoch) { g_epoch = epoch - now_us() / 1e6; }
@@ -75,7 +76,7 @@ void state_load() {
         if (fread(d.data(), 1, d.size(), f) == d.size()) {
             double now;
             memcpy(&now, d.data(), sizeof now);
-            clock_set(now);
+            clock_set(now + g_slept_us / 1e6);  // the RTC timer runs in deep sleep
             // RTC_DATA is reloaded from flash on everything but a deep-sleep wake.
             if (a && g_reset_reason == ESP_RST_DEEPSLEEP) memcpy(__start_vdev_rtc_data, &d[sizeof now], a);
             if (b) memcpy(__start_vdev_rtc_noinit, &d[sizeof now + a], b);
@@ -334,7 +335,7 @@ esp_err_t esp_vfs_fat_info(const char *, uint64_t *t, uint64_t *f) {
     *f = (uint64_t)vdev::input("sd_free_mb") << 20;
     return ESP_OK;
 }
-esp_err_t sdmmc_get_status(sdmmc_card_t *) { return sd_live() ? ESP_OK : ESP_ERR_TIMEOUT; }
+esp_err_t sdmmc_get_status(sdmmc_card_t *) { return sd_live() && !vdev::take_fault("sd_timeout") ? ESP_OK : ESP_ERR_TIMEOUT; }
 
 #define SD_CALL(ret, fail, name, params, args, path)                         \
     ret __wrap_##name params {                                               \

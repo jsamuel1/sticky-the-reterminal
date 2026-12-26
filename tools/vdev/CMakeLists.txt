@@ -4,7 +4,7 @@
 # The board's source list, sdkconfig and Kconfig defaults are read from the
 # firmware tree, so a driver added there is in the virtual device on the next
 # build (or breaks it loudly). Nothing about a board is repeated here.
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.18)  # file(CONFIGURE)
 project(sticky_vdev C CXX)
 
 option(VDEV_ASAN "AddressSanitizer + UBSan build" OFF)

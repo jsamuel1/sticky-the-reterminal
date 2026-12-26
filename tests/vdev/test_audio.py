@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from common import BOARDS, COLOUR, Device, Scenario, each
+from common import BOARDS, COLOUR, Device, Scenario, VdevError, each
 from vdev import dominant_hz, ramp, read_wav, rms, tone, tones
 
 
@@ -38,6 +38,41 @@ class Microphone(Scenario):
         self.assertAlmostEqual(lost, 0.2 * 16000 - ring, delta=480)
         gaps = [(b - a) & 0xFFFF for a, b in zip(pcm, pcm[1:]) if (b - a) & 0xFFFF not in (0, 1, 2)]
         self.assertEqual(gaps, [lost + 1])
+
+    @each()
+    def test_the_room_outlasts_a_restart(self, d):
+        d.mic(tone(300, 3), loop=True)
+        d.power_cycle()
+        d.boot()
+        self.assertEqual(json.loads(d.invoke("miccheck 1"))["verdict"], "live")
+
+    @each()
+    def test_host_microphone_is_heard_only_while_it_is_on(self, d):
+        def hears(live: bytes = b"") -> list[int]:
+            """Record a second, with the host microphone delivering as it goes."""
+            n = len(d.backend.media)
+            d.backend.send("voice 1")
+            while len(d.backend.media) == n:
+                if live:
+                    d.mic_live(live)
+                d.run(100)
+            d.run(10000)
+            return read_wav(d.backend.media[-1])[1]
+        host = tone(1000, 0.1).tobytes()
+        d.mic(tone(300, 3), loop=True)
+        with self.assertRaisesRegex(VdevError, "microphone is off"):
+            d.mic_live(host)
+        d.mic_host(True)
+        self.assertAlmostEqual(dominant_hz(hears(host)), 1000, delta=10)
+        for _ in range(100):  # 10 s said while nobody recorded
+            d.mic_live(host)
+        self.assertEqual(set(hears()[1600:]), {0}, "old sound, or the fixture in its place")
+        for _ in range(100):
+            d.mic_live(host)
+        d.mic_host(False)
+        self.assertAlmostEqual(dominant_hz(hears()), 300, delta=2)
+        d.mic_host(True)
+        self.assertEqual(set(hears()), {0}, "sound from before it was switched off")
 
     @each()
     def test_silence_and_dead_clock_are_told_apart(self, d):
@@ -108,18 +143,51 @@ class Sound(Scenario):
         # The amplifier opens before the note and closes after the silence.
         amp = d.of("amp")
         self.assertEqual([e["on"] for e in amp], [True, False])
-        self.assertEqual(pcm[-1600:], [0] * 1600)
+        # 120 ms of silence queued behind the note, the last ring of it unplayed.
+        tail = pcm[loud[-1] + 1:]
+        self.assertEqual(set(tail), {0})
+        self.assertAlmostEqual(len(tail), 0.12 * 16000 - 4 * 240, delta=2)
         self.assertEqual(d.telemetry()["audio"]["tx_underrun_frames"], 0)
 
     @each(*COLOUR)
     def test_underrun_is_heard_as_a_gap(self, d):
+        def say():
+            d.speaker(clear=True)
+            d.invoke("say hello")
+            d.run(1500)
+            a, pcm = d.telemetry()["audio"], d.speaker().tolist()
+            self.assertFalse(a["amp_on"])
+            return pcm, a["tx_underrun_frames"]
+        whole, none = say()
+        self.assertEqual(none, 0)
         d.fault("i2s_write_stall", after=2)
+        holed, lost = say()
+        self.assertAlmostEqual(lost, 0.2 * 16000 - 2 * 240, delta=240)
+        # The same sound, with exactly the counted silence inside the note.
+        self.assertEqual(len(holed), len(whole) + lost)
+        at = next(i for i, (a, b) in enumerate(zip(whole, holed)) if a != b)
+        self.assertEqual(holed[at:at + lost], [0] * lost)
+        self.assertEqual(holed[:at] + holed[at + lost:], whole)
+        self.assertTrue(any(whole[:at]) and any(whole[at:]), "the gap is not in the note")
+
+    @each(*COLOUR)
+    def test_capture_is_what_has_played_not_what_is_queued(self, d):
+        d.speaker(clear=True)
+        d.backend.send("say hello")
+        d.run_until('"event":"amp"', 20000)
+        t0 = d.t_us
+        for ms in (10, 40, 70):
+            d.run(ms - (d.t_us - t0) / 1000)
+            self.assertAlmostEqual(len(d.speaker()), ms * 16, delta=16)
+
+    @each(*COLOUR)
+    def test_reading_the_capture_empties_it(self, d):
+        d.speaker(clear=True)
         d.invoke("say hello")
-        d.run(1500)
-        a = d.telemetry()["audio"]
-        self.assertGreater(a["tx_underrun_frames"], 0)
-        self.assertLess(a["tx_underrun_frames"], 0.2 * 16000 + 240)
-        self.assertFalse(a["amp_on"])
+        d.run(1000)
+        self.assertGreater(len(d.speaker(clear=True)), 0)
+        self.assertEqual(len(d.speaker()), 0)
+        self.assertEqual(d.telemetry()["audio"]["capture_dropped_frames"], 0)
 
     @each(*COLOUR)
     def test_stalled_output_drops_the_sound_not_the_device(self, d):

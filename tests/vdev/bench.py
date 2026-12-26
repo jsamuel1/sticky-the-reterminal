@@ -58,16 +58,21 @@ def calibrate() -> float:
 
 
 def measure(d: Device, work, n: int) -> dict:
-    """Run `work` n times after one warm-up; per-iteration figures."""
+    """Run `work` n times after one warm-up; per-iteration figures. `work` may
+    return its own latency in us, or several by name with virtual_latency_ms first."""
     work()
     d.telemetry(reset_peak=True)
-    lat, cpu, a, walls = [], [], d.telemetry(), []
+    lat, cpu, a, walls, more = [], [], d.telemetry(), [], {}
     first = a
     for _ in range(n):
         t0, w0 = d.t_us, time.perf_counter()
         extra = work()
         b = d.telemetry()
         walls.append((time.perf_counter() - w0) * 1e6)
+        if isinstance(extra, dict):
+            for k, v in extra.items():
+                more.setdefault(k, []).append(v / 1000)
+            extra = extra["virtual_latency_ms"]
         lat.append((extra if extra is not None else d.t_us - t0) / 1000)
         cpu.append(b["host_firmware_cpu_us"] - a["host_firmware_cpu_us"])
         a = b
@@ -77,6 +82,7 @@ def measure(d: Device, work, n: int) -> dict:
         "iterations": n,
         "model": {
             "virtual_latency_ms": round(statistics.median(lat), 3),
+            **{k: round(statistics.median(v), 3) for k, v in more.items()},
             "allocations": round((hb["allocations"] - ha["allocations"]) / n, 2),
             "allocated_bytes": round((hb["allocated_bytes"] - ha["allocated_bytes"]) / n),
             "peak_bytes": round(hb["peak_bytes"]),
@@ -104,8 +110,7 @@ def run_board(board: str, n: int) -> dict:
             def work():
                 count[0] += 1
                 t0 = d.t_us
-                d.card({**c, "card_id": f"bench-{count[0] % 2}"})
-                return d.of("console")[-1]["t_us"] - t0
+                return d.card({**c, "card_id": f"bench-{count[0] % 2}"})["t_us"] - t0
             return work
         for name, c in CARDS.items():
             out[f"render_{name}"] = measure(d, card(c), n)
@@ -119,20 +124,14 @@ def run_board(board: str, n: int) -> dict:
         out["relay_scroll"] = measure(d, scroll, n)
 
         d.card({"type": "text", "card_id": "tap", "title": "t", "body": "b", "buttons": [{"id": "a", "label": "a"}, {"id": "b", "label": "b"}]})
-        r = next(r for r in d.state()["regions"] if r["id"] == "b")
-        x, y = r["x"] + r["w"] // 2, r["y"] + r["h"] // 2
 
         def tap():
-            """Finger lifted -> the inverted button is on the glass."""
-            d.touch(True, x, y)
-            d.run(60)
-            d.touch(False, x, y)
-            t0 = d.t_us
-            d.run_until("tap ack", 10000)
-            t = d.of("log")[-1]["t_us"] - t0
+            """Finger lifted -> the inverted button is committed to the simulated
+            glass; and -> it has been drawn back."""
+            first, done = d.tap_latency("b")
             d.run(6000)
-            return t
-        out["touch_to_ack"] = measure(d, tap, n)
+            return {"virtual_latency_ms": first, "flash_cycle_ms": done}
+        out["tap_to_first_frame"] = measure(d, tap, n)
 
         def status():
             d.invoke("status")

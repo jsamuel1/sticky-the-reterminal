@@ -7,14 +7,16 @@
 //
 //   RX  the ring fills while the channel is enabled. Nobody reading = the
 //       oldest frames are lost and counted as overrun, as the IDF driver does.
-//   TX  the ring drains in real time. An empty ring plays zeros (the firmware
-//       sets auto_clear) and counts as underrun only while a sound is playing
-//       with the amplifier on, which is when it would be heard.
+//   TX  the ring drains in real time. What reaches the amplifier is captured
+//       as it plays, not as it is queued. An empty ring plays zeros (the
+//       firmware sets auto_clear), and those zeros are in the capture; they
+//       count as underrun only between two writes of one sound.
 //
 // reTerminal: PDM microphone only; its sound is a piezo on LEDC (bus.cpp).
 // Colour boards: ES8311, one stereo stream each way, microphone on the left
 // slot. Writing codec registers is esp_codec_dev's job and is not modelled.
 #include <algorithm>
+#include <deque>
 
 #include "cJSON.h"
 #include "pin_config.h"
@@ -27,7 +29,8 @@ struct VdevI2s {
     uint32_t rate = 16000, ring = 0, desc = 240;  // frames
     int slots = 2;
     int64_t t0 = 0;                    // enable time
-    uint64_t moved = 0;                // frames consumed (RX) / queued (TX)
+    uint64_t moved = 0;                // frames consumed (RX) / played (TX)
+    std::deque<int16_t> fifo;          // TX: queued and not yet played, left slot
     int64_t last_read = -1;            // when the last read returned
 };
 
@@ -36,28 +39,38 @@ namespace {
 std::vector<int16_t> g_mic;            // mono fixture, 16 kHz
 size_t g_mic_pos = 0;
 bool g_mic_loop = false;
-std::vector<int16_t> g_live;           // opt-in host microphone, appended
-std::vector<int16_t> g_out;            // left channel, amplifier on
-size_t g_out_taken = 0;
+bool g_host_mic = false;               // opt-in: replaces the fixture while on
+std::deque<int16_t> g_live;            // what it heard and nobody has read yet
+constexpr size_t kLiveMax = 10 * 16000, kLiveLead = 1600;
+std::deque<int16_t> g_out;             // left channel, amplifier on, newest 60 s
+constexpr size_t kOutMax = 60 * 16000;
+uint64_t g_out_dropped = 0;
 struct {
     uint64_t rx_frames, rx_overrun, tx_frames, tx_underrun, tx_muted, reads, read_timeouts, writes, write_timeouts;
     int channels, peak_channels;
 } g_st = {};
 bool g_codec = false;
 VdevI2s *g_tx = nullptr;
+bool g_amp = false;                    // the amplifier as the last frame met it
 int64_t g_pa_since = 0, g_last_write = -1;
+uint64_t g_gap = 0;                    // zeros played since the ring ran dry
 
 int64_t frames_at(const VdevI2s *h) { return (vdev::now_us() - h->t0) * h->rate / 1000000; }
 
 int16_t mic_sample() {
-    if (!g_live.empty()) { const int16_t v = g_live.front(); g_live.erase(g_live.begin()); return v; }
+    if (g_host_mic) {
+        if (g_live.empty()) return 0;
+        const int16_t v = g_live.front();
+        g_live.pop_front();
+        return v;
+    }
     if (g_mic_pos >= g_mic.size()) {
         if (!g_mic_loop || g_mic.empty()) return 0;
         g_mic_pos = 0;
     }
     return g_mic[g_mic_pos++];
 }
-void skip_mic(uint64_t n) { while (n-- && (g_mic_pos < g_mic.size() || !g_live.empty())) mic_sample(); }
+void skip_mic(uint64_t n) { while (n--) mic_sample(); }
 
 bool mic_wired(const VdevI2s *h) {
 #if defined(CONFIG_TINY_BOARD_RETERMINAL)
@@ -68,13 +81,26 @@ bool mic_wired(const VdevI2s *h) {
 #endif
 }
 
-// Called before every write. The gap before a sound's first write is not an
-// underrun: the amplifier came on after the ring had already run dry.
-void count_underrun(VdevI2s *h) {
-    const int64_t played = frames_at(h);
-    if ((int64_t)h->moved >= played) return;
-    if (vdev::pa_on() && g_last_write > g_pa_since) g_st.tx_underrun += (uint64_t)played - h->moved;
-    h->moved = (uint64_t)played;
+void capture(int16_t v, size_t n) {
+    if (n > kOutMax) { g_out_dropped += n - kOutMax; n = kOutMax; }
+    g_out.insert(g_out.end(), n, v);
+    while (g_out.size() > kOutMax) { g_out.pop_front(); ++g_out_dropped; }
+}
+
+// Play everything due by now. Must run before the ring, the amplifier or the
+// capture is looked at or changed.
+void play() {
+    VdevI2s *h = g_tx;
+    if (!h || !h->on) return;
+    HostScope hs;
+    int64_t due = frames_at(h) - (int64_t)h->moved;
+    if (due <= 0) return;
+    h->moved += (uint64_t)due;
+    for (; due > 0 && !h->fifo.empty(); --due) {
+        if (g_amp) capture(h->fifo.front(), 1); else ++g_st.tx_muted;
+        h->fifo.pop_front();
+    }
+    if (due > 0 && g_amp) { capture(0, (size_t)due); g_gap += (uint64_t)due; }
 }
 
 }  // namespace
@@ -83,12 +109,13 @@ volatile vdev_usj_t USB_SERIAL_JTAG = {{1}};  // the pads belong to USB after a 
 
 namespace vdev {
 void pa_changed() {
-    static bool was = false;
-    if (pa_on() == was) return;
-    was = !was;
+    if (pa_on() == g_amp) return;
+    play();
+    g_amp = !g_amp;
+    g_gap = 0;
     g_pa_since = now_us();
     cJSON *e = event("amp");
-    cJSON_AddBoolToObject(e, "on", was);
+    cJSON_AddBoolToObject(e, "on", g_amp);
     emit(e);
 }
 bool pa_on() {
@@ -128,20 +155,24 @@ bool mic_load(const std::string &path, bool loop) {
     }
     return false;
 }
-void mic_push(const int16_t *s, size_t n) {
+// Both edges empty the buffer: nothing said before "on" or after "off" is heard.
+void mic_host(bool on) { g_host_mic = on; g_live.clear(); }
+bool mic_push(const int16_t *s, size_t n) {
     HostScope hs;
+    if (!g_host_mic) return false;
     g_live.insert(g_live.end(), s, s + n);
-    if (g_live.size() > 16000 * 2) g_live.erase(g_live.begin(), g_live.end() - 16000 * 2);
+    if (g_live.size() > kLiveMax) g_live.erase(g_live.begin(), g_live.end() - (long)kLiveMax);
+    return true;
 }
-void mic_clear() { g_mic.clear(); g_live.clear(); g_mic_pos = 0; }
-std::vector<int16_t> const &speaker_all() { return g_out; }
-size_t speaker_take(std::vector<int16_t> &out) {
-    out.assign(g_out.begin() + (long)g_out_taken, g_out.end());
-    g_out_taken = g_out.size();
-    return out.size();
+void mic_clear() { g_mic.clear(); g_mic_pos = 0; }
+std::vector<int16_t> speaker(bool clear) {
+    play();
+    std::vector<int16_t> out(g_out.begin(), g_out.end());
+    if (clear) g_out.clear();
+    return out;
 }
-void speaker_clear() { g_out.clear(); g_out_taken = 0; }
 void audio_json(cJSON *o) {
+    play();
 #if defined(CONFIG_TINY_BOARD_RETERMINAL)
     cJSON_AddStringToObject(o, "output", "piezo buzzer (LEDC tone events)");
     cJSON_AddStringToObject(o, "input", "PDM microphone");
@@ -158,6 +189,7 @@ void audio_json(cJSON *o) {
     cJSON_AddNumberToObject(o, "tx_underrun_frames", (double)g_st.tx_underrun);
     cJSON_AddNumberToObject(o, "tx_frames_amp_off", (double)g_st.tx_muted);
     cJSON_AddNumberToObject(o, "tx_write_timeouts", (double)g_st.write_timeouts);
+    cJSON_AddNumberToObject(o, "capture_dropped_frames", (double)g_out_dropped);
     cJSON_AddNumberToObject(o, "open_channels", g_st.channels);
 }
 }  // namespace vdev
@@ -211,7 +243,10 @@ esp_err_t i2s_channel_enable(i2s_chan_handle_t h) {
 }
 esp_err_t i2s_channel_disable(i2s_chan_handle_t h) {
     if (!h->on) return ESP_ERR_INVALID_STATE;
+    HostScope hs;
+    if (h == g_tx) play();
     h->on = false;
+    h->fifo.clear();
     return ESP_OK;
 }
 esp_err_t i2s_channel_read(i2s_chan_handle_t h, void *buf, size_t n, size_t *got, uint32_t ms) {
@@ -228,6 +263,9 @@ esp_err_t i2s_channel_read(i2s_chan_handle_t h, void *buf, size_t n, size_t *got
     const size_t want = n / (2 * (size_t)h->slots);
     auto *out = (int16_t *)buf;
     size_t done = 0;
+    // A new recording starts now, not with what the room said a while ago.
+    if ((h->last_read < 0 || vdev::now_us() - h->last_read >= 500000) && g_live.size() > kLiveLead)
+        g_live.erase(g_live.begin(), g_live.end() - (long)kLiveLead);
     while (done < want) {
         // i2s_read_stall: something else holds the CPU for 200 ms in the
         // middle of a recording, longer than either DMA ring lasts.
@@ -281,17 +319,18 @@ esp_err_t i2s_channel_write(i2s_chan_handle_t h, const void *buf, size_t n, size
     if (vdev::take_fault("i2s_write_stall")) vdev::sleep_us(200000);
     const auto *in = (const int16_t *)buf;
     const size_t frames = n / (2 * (size_t)h->slots);
-    count_underrun(h);
+    play();
+    // The gap before a sound's first write is not an underrun: the amplifier
+    // came on after the ring had already run dry.
+    if (g_last_write > g_pa_since) g_st.tx_underrun += g_gap;
+    g_gap = 0;
     for (size_t i = 0; i < frames;) {
-        const int64_t room = (int64_t)h->ring - ((int64_t)h->moved - frames_at(h));
+        play();
+        const int64_t room = (int64_t)h->ring - (int64_t)h->fifo.size();
         if (room <= 0) { vdev::sleep_us((1 - room) * 1000000 / h->rate + 1); continue; }
         const size_t k = std::min<size_t>((size_t)room, frames - i);
-        for (size_t j = 0; j < k; ++j) {
-            if (vdev::pa_on()) g_out.push_back(in[(i + j) * (size_t)h->slots]);
-            else ++g_st.tx_muted;
-        }
+        for (size_t j = 0; j < k; ++j) h->fifo.push_back(in[(i + j) * (size_t)h->slots]);
         g_st.tx_frames += k;
-        h->moved += k;
         i += k;
     }
     g_last_write = vdev::now_us();

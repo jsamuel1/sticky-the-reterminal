@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "cJSON.h"
 #include "pin_config.h"
 #include "vdev.h"
 
@@ -23,6 +24,26 @@ constexpr int W = 320, H = 480;
 constexpr int W = 368, H = 448;
 #endif
 vdev::Glass g_glass;
+bool g_watch = false;
+
+// The pixels one commit changed, as a "glass" event while someone is watching.
+struct Changed {
+    int x0 = W, y0 = H, x1 = -1, y1 = -1;
+    void put(int x, int y, const uint8_t *was, uint8_t r, uint8_t g, uint8_t b) {
+        if (!g_watch || (was[0] == r && was[1] == g && was[2] == b)) return;
+        x0 = std::min(x0, x); x1 = std::max(x1, x);
+        y0 = std::min(y0, y); y1 = std::max(y1, y);
+    }
+    void report() const {
+        if (x1 < 0) return;
+        cJSON *e = vdev::event("glass");
+        cJSON_AddNumberToObject(e, "x", x0);
+        cJSON_AddNumberToObject(e, "y", y0);
+        cJSON_AddNumberToObject(e, "w", x1 - x0 + 1);
+        cJSON_AddNumberToObject(e, "h", y1 - y0 + 1);
+        vdev::emit(e);
+    }
+};
 }  // namespace
 
 namespace vdev {
@@ -41,6 +62,7 @@ Glass &glass() {
     }
     return g_glass;
 }
+void glass_watch(bool on) { g_watch = on; }
 std::vector<uint8_t> glass_rgb() {
     Glass &g = glass();
     std::vector<uint8_t> out = g.rgb;
@@ -86,6 +108,7 @@ void refresh() {
     const bool gray = g_epd.update == 0xD7, partial = g_epd.update == 0xFF;
     const char *key = gray ? "epd_gray_ms" : partial ? "epd_partial_ms" : "epd_full_ms";
     ++(gray ? g.gray : partial ? g.partial : g.full);
+    Changed seen;
     for (int y = 0; y < H; ++y)
         for (int x = 0; x < W; ++x) {
             const size_t i = (size_t)y * (W / 8) + x / 8;
@@ -99,8 +122,10 @@ void refresh() {
             // driver mirrors x: this module is mounted with its gates running
             // bottom to top, so RAM row 0 is the bottom of the glass.
             uint8_t *p = &g.rgb[((size_t)(H - 1 - y) * W + x) * 3];
+            seen.put(x, H - 1 - y, p, v, v, v);
             p[0] = p[1] = p[2] = v;
         }
+    seen.report();
     if (vdev::take_fault("epd_busy_stuck")) { vdev::drive(PIN_EPD_BUSY, 1); return; }
     const int64_t ms = (int64_t)vdev::input(key);
     if (ms <= 0) return;
@@ -163,8 +188,11 @@ esp_err_t esp_lcd_new_panel_io_spi(esp_lcd_spi_bus_handle_t, const esp_lcd_panel
     return ESP_OK;
 }
 esp_err_t esp_lcd_panel_io_del(esp_lcd_panel_io_handle_t io) { HostScope hs; delete io; return ESP_OK; }
+// Every command byte crosses the same wire: tx_param here, and the panel calls
+// that the real drivers build on it.
+static esp_err_t param() { return vdev::take_fault("lcd_param") ? ESP_ERR_TIMEOUT : ESP_OK; }
 esp_err_t esp_lcd_panel_io_tx_param(esp_lcd_panel_io_handle_t, int cmd, const void *p, size_t n) {
-    if (vdev::take_fault("lcd_param")) return ESP_ERR_TIMEOUT;
+    if (param() != ESP_OK) return ESP_ERR_TIMEOUT;
     if ((cmd >> 8 & 0xFF) == 0x51 && n) vdev::glass().brightness = (*(const uint8_t *)p * 100 + 127) / 255;
     return ESP_OK;
 }
@@ -179,11 +207,19 @@ esp_err_t esp_lcd_new_panel_co5300(esp_lcd_panel_io_handle_t io, const esp_lcd_p
 esp_err_t esp_lcd_panel_reset(esp_lcd_panel_handle_t) { return ESP_OK; }
 esp_err_t esp_lcd_panel_init(esp_lcd_panel_handle_t) { return vdev::take_fault("lcd_init") ? ESP_FAIL : ESP_OK; }
 esp_err_t esp_lcd_panel_del(esp_lcd_panel_handle_t p) { HostScope hs; delete p; return ESP_OK; }
-esp_err_t esp_lcd_panel_mirror(esp_lcd_panel_handle_t, bool, bool) { return ESP_OK; }
-esp_err_t esp_lcd_panel_invert_color(esp_lcd_panel_handle_t, bool) { return ESP_OK; }
+esp_err_t esp_lcd_panel_mirror(esp_lcd_panel_handle_t, bool, bool) { return param(); }
+esp_err_t esp_lcd_panel_invert_color(esp_lcd_panel_handle_t, bool) { return param(); }
 esp_err_t esp_lcd_panel_set_gap(esp_lcd_panel_handle_t p, int x, int y) { p->gap_x = x; p->gap_y = y; return ESP_OK; }
-esp_err_t esp_lcd_panel_disp_on_off(esp_lcd_panel_handle_t, bool on) { vdev::glass().on = on; return ESP_OK; }
-esp_err_t esp_lcd_panel_disp_sleep(esp_lcd_panel_handle_t, bool sleep) { if (sleep) vdev::glass().on = false; return ESP_OK; }
+esp_err_t esp_lcd_panel_disp_on_off(esp_lcd_panel_handle_t, bool on) {
+    const esp_err_t e = param();
+    if (e == ESP_OK) vdev::glass().on = on;
+    return e;
+}
+esp_err_t esp_lcd_panel_disp_sleep(esp_lcd_panel_handle_t, bool sleep) {
+    const esp_err_t e = param();
+    if (e == ESP_OK && sleep) vdev::glass().on = false;
+    return e;
+}
 esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t p, int x0, int y0, int x1, int y1, const void *px) {
     HostScope hs;
     if (vdev::take_fault("lcd_draw")) return ESP_ERR_TIMEOUT;
@@ -194,16 +230,18 @@ esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t p, int x0, int y0, in
     shift = p->gap_x - 16;
 #endif
     const auto *s = (const uint8_t *)px;  // big-endian RGB565
+    Changed seen;
     for (int y = y0; y < y1; ++y)
         for (int x = x0; x < x1; ++x, s += 2) {
             const int gx = x + shift;
             if (gx < 0 || gx >= W || y < 0 || y >= H) continue;
             const int v = s[0] << 8 | s[1];
             uint8_t *o = &g.rgb[((size_t)y * W + gx) * 3];
-            o[0] = (uint8_t)((v >> 11) * 255 / 31);
-            o[1] = (uint8_t)((v >> 5 & 63) * 255 / 63);
-            o[2] = (uint8_t)((v & 31) * 255 / 31);
+            const auto r = (uint8_t)((v >> 11) * 255 / 31), gr = (uint8_t)((v >> 5 & 63) * 255 / 63), b = (uint8_t)((v & 31) * 255 / 31);
+            seen.put(gx, y, o, r, gr, b);
+            o[0] = r; o[1] = gr; o[2] = b;
         }
+    seen.report();
     ++g.transfers;
     g.bytes += (uint64_t)(x1 - x0) * (y1 - y0) * 2;
     // lcd_stall: the strip is sent, its completion interrupt never comes.

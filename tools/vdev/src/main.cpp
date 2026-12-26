@@ -178,6 +178,8 @@ cJSON *state() {
     }
     cJSON *in = cJSON_AddObjectToObject(o, "inputs");
     for (auto &kv : g_inputs) cJSON_AddNumberToObject(in, kv.first.c_str(), kv.second);
+    cJSON *f = cJSON_AddArrayToObject(o, "faults");
+    for (auto &kv : g_faults) cJSON_AddItemToArray(f, cJSON_CreateString(kv.first.c_str()));
     return o;
 }
 
@@ -220,7 +222,7 @@ std::string handle(const std::string &cmd, const cJSON *c, cJSON *r) {
         apply_input_pins();
     } else if (cmd == "fault") {
         const std::string n = jstr(c, "name"), kind = n.substr(0, n.find(':'));
-        bool known = false;
+        bool known = n == "*" && jnum(c, "count", 1) == 0;
         for (const char *k : kFaults) known |= n == k;
         if (kind != n && (kind == "i2c_nack" || kind == "i2c_timeout")) known = vdev::i2c_has(n.substr(kind.size() + 1));
         if (!known) return "unknown fault " + n;
@@ -262,15 +264,18 @@ std::string handle(const std::string &cmd, const cJSON *c, cJSON *r) {
         }
     } else if (cmd == "mic") {
         const std::string p = jstr(c, "path"), live = jstr(c, "pcm_b64");
-        if (!p.empty() && !vdev::mic_load(p, jbool(c, "loop", false))) return "not a 16 kHz 16-bit WAV: " + p;
-        if (!live.empty()) {
+        if (cJSON_GetObjectItem(c, "host")) {
+            vdev::mic_host(jbool(c, "host", false));
+        } else if (!live.empty()) {
             const std::string d = vdev::unbase64(live);
-            vdev::mic_push((const int16_t *)d.data(), d.size() / 2);
+            if (!vdev::mic_push((const int16_t *)d.data(), d.size() / 2)) return "the host microphone is off";
+        } else if (p.empty()) {
+            vdev::mic_clear();
+        } else if (!vdev::mic_load(p, jbool(c, "loop", false))) {
+            return "not a 16 kHz 16-bit WAV: " + p;
         }
-        if (p.empty() && live.empty()) vdev::mic_clear();
     } else if (cmd == "speaker") {
-        std::vector<int16_t> s;
-        if (jbool(c, "new_only", false)) vdev::speaker_take(s); else s = vdev::speaker_all();
+        const std::vector<int16_t> s = vdev::speaker(jbool(c, "clear", false));
         cJSON_AddNumberToObject(r, "samples", (double)s.size());
         cJSON_AddNumberToObject(r, "rate", 16000);
         if (const std::string p = jstr(c, "path"); !p.empty()) {
@@ -278,7 +283,6 @@ std::string handle(const std::string &cmd, const cJSON *c, cJSON *r) {
             if (!f || (!s.empty() && fwrite(s.data(), 2, s.size(), f) != s.size())) return "cannot write " + p;
             fclose(f);
         }
-        if (jbool(c, "clear", false)) vdev::speaker_clear();
     } else if (cmd == "console") {
         g_console_in += jstr(c, "line") + "\n";
     } else if (cmd == "portal") {
@@ -294,6 +298,10 @@ std::string handle(const std::string &cmd, const cJSON *c, cJSON *r) {
         cJSON_AddItemToObject(r, "state", state());
     } else if (cmd == "save") {
         vdev::state_save();
+        cJSON_AddNumberToObject(r, "rtc_epoch", vdev::input("rtc_epoch"));
+        cJSON_AddNumberToObject(r, "rtc_valid", vdev::input("rtc_valid"));
+    } else if (cmd == "watch_glass") {
+        vdev::glass_watch(jbool(c, "on", true));
     } else {
         return "unknown command " + cmd;
     }
@@ -321,7 +329,7 @@ bool take_fault(const char *n) {
     return true;
 }
 void set_fault(const std::string &n, int count, int after) {
-    if (count) g_faults[n] = {count, after}; else g_faults.erase(n);
+    if (count) g_faults[n] = {count, after}; else if (n == "*") g_faults.clear(); else g_faults.erase(n);
     g_faults_armed = !g_faults.empty();
 }
 cJSON *event(const char *type) {
@@ -393,6 +401,7 @@ int main(int argc, char **argv) {
         else if (k == "--reset") reset = v;
         else if (k == "--wake") wake = v;
         else if (k == "--ext1") vdev::g_ext1_status = strtoull(v.c_str(), nullptr, 0);
+        else if (k == "--slept-us") vdev::g_slept_us = strtoll(v.c_str(), nullptr, 0);
         else { fprintf(stderr, "unknown option %s\n", k.c_str()); return 2; }
     }
     if (g_state.empty()) { fprintf(stderr, "usage: %s --state DIR [--reset R] [--wake W]\n", argv[0]); return 2; }

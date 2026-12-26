@@ -24,29 +24,58 @@ from vdev import BOARDS, REPO, Device, VdevError, build, png, tone  # noqa: E402
 PAGE = pathlib.Path(__file__).with_name("viewer.html")
 STATE = REPO / "tools/vdev/build/state"
 TICK = 0.05
+GONE_S = 5.0        # no word from the page for this long: let go and stop listening
+FOLLOW_MS = 10_000  # most device time one request may spend while following the page
+CATCH_UP_MS = 1_000
 
 
 class Session:
-    """One board, advanced in step with the wall clock."""
+    """One board, advanced in step with the wall clock.
+
+    A request can arrive late: the page has one in flight at a time, and a boot
+    or a big frame holds it up. So the page stamps each action with its own clock,
+    and the device spends the time between two actions before the second one. While
+    a finger or button is down, or the host microphone is on, the device follows
+    the page's clock only: a press lasts as long as it was held, however late the
+    news of its end is.
+    """
 
     def __init__(self, board: str, fresh: bool):
         self.board, self.fresh = board, fresh
         self.lock = threading.RLock()
-        self.seq = 0
+        self.seq = self.boots = 0
         self.log: list[tuple[int, dict]] = []
         self.error = ""
         self.dev: Device | None = None
+        self.held: set[str] = set()   # what the page is pressing
+        self.mic_on = False           # the page's microphone, opt-in
+        self.fixture = 440.0          # Hz, 0 = silence; outlives a new device
+        self.clock = 0.0              # device ms spent since the session began
+        self.mark: tuple[float, float] | None = None  # the last action: (page ms, clock)
+        self.spent = self.seen = self.slept = time.monotonic()
+
+    def start(self):
         threading.Thread(target=self.loop, daemon=True).start()
+        return self
 
     def note(self, ev: dict):
         self.seq += 1
+        self.boots += ev.get("event") == "boot"
         self.log.append((self.seq, ev))
         del self.log[:-600]
         if self.dev:
             del self.dev.events[:-50]
+        if ev.get("event") == "reset":
+            self.slept = time.monotonic()
 
     def boot(self, wipe: bool = False, pair: bool = False):
         with self.lock:
+            self.let_go()
+            self.error = ""
+            if self.dev and not (wipe or pair):
+                # Same device, same room: only the power went.
+                self.dev.power_cycle(self.asleep_s())
+                return
             if self.dev:
                 self.dev.close()
                 self.dev = None
@@ -58,27 +87,116 @@ class Session:
             self.dev.on_event = self.note
             self.note(self.dev.info)
             self.dev.wifi([{"ssid": Device.SSID, "key": "not-a-secret", "rssi": -52}])
-            self.dev.mic(tone(440, 2), loop=True)
+            self.play_fixture()
             if pair or (new and not self.fresh and not wipe):
                 self.dev.enrol()
-            self.error = ""
+
+    def play_fixture(self):
+        if self.fixture:
+            self.dev.mic(tone(self.fixture, 2), loop=True)
+        else:
+            self.dev.mic_silence()
+
+    # -- time --------------------------------------------------------------------
+    def asleep_s(self) -> float:
+        return time.monotonic() - self.slept if self.dev and self.dev.asleep else 0.0
+
+    def following(self) -> bool:
+        return bool(self.held or self.mic_on)
+
+    def advance(self, ms: float):
+        if ms <= 0:
+            return
+        self.clock += ms
+        self.spent += ms / 1000
+        if self.dev and self.dev.asleep is None and not self.error:
+            try:
+                self.dev.run(ms)
+            except VdevError as e:
+                self.error = str(e)
+
+    def follow(self, at: float):
+        """Spend device time up to the page's clock, counted from its last action."""
+        if self.mark:
+            due = self.mark[1] + at - self.mark[0]
+            self.advance(min(due - self.clock, FOLLOW_MS if self.following() else CATCH_UP_MS))
+        self.mark = (at, self.clock)
+
+    def let_go(self):
+        """End every press and stop listening to the host microphone."""
+        d, held = self.dev, self.held
+        self.held = set()
+        self.listen(False)
+        if d and d.asleep is None and not self.error:
+            for name in held:
+                if name == "touch":
+                    d.touch(False, 0, 0)
+                else:
+                    d.release(name)
+
+    def listen(self, on: bool):
+        self.mic_on = on
+        if self.dev:
+            self.dev.mic_host(on)
+
+    def step(self):
+        """The wall clock's turn."""
+        now = time.monotonic()
+        if self.following():
+            if now - self.seen < GONE_S:
+                return
+            self.let_go()
+            self.spent = now
+        behind = now - self.spent
+        self.spent = max(self.spent, now - 0.5)  # a suspended laptop is not replayed
+        self.advance(min(behind, 0.5) * 1000)
+        d = self.dev
+        if d and d.asleep and not self.error:
+            timer_s = d.asleep["detail"]["wake_timer_us"] / 1e6
+            if timer_s and self.asleep_s() >= timer_s:
+                d.wake("timer")
 
     def loop(self):
         try:
             self.boot(wipe=self.fresh)
         except VdevError as e:
             self.error = str(e)
-        last = time.monotonic()
+        self.spent = time.monotonic()
         while True:
             time.sleep(TICK)
-            now = time.monotonic()
             with self.lock:
-                if self.dev and self.dev.asleep is None and not self.error:
-                    try:
-                        self.dev.run(min(now - last, 0.5) * 1000)
-                    except VdevError as e:
-                        self.error = str(e)
-            last = now
+                try:
+                    self.step()
+                except VdevError as e:
+                    self.error = str(e)
+
+    # -- the page ------------------------------------------------------------------
+    def handle(self, c: dict) -> dict:
+        """One round trip: the page's actions in order, then the device's news."""
+        with self.lock:
+            self.seen = time.monotonic()
+            problem = ""
+            for op in c.get("ops", []):
+                try:
+                    if "at" in op and op["op"] != "mic":  # sound is late by nature
+                        self.follow(float(op["at"]))
+                    self.do(op)
+                except (VdevError, KeyError, ValueError, TypeError) as e:
+                    problem = str(e)
+            if "now" in c and self.following():
+                self.follow(float(c["now"]))
+            out = self.poll(int(c.get("since", 0)), str(c.get("frame", "")), bool(c.get("sound"))) if c.get("view", True) else {"error": self.error}
+            out["error"] = out["error"] or problem
+            self.seen = time.monotonic()
+            return out
+
+    def press(self, name: str, down: bool, act):
+        """`act` tells the device. A sleeping one feels nothing."""
+        self.held.discard(name)
+        if self.dev.asleep is None:
+            act()
+            if down:
+                self.held.add(name)
 
     def do(self, c: dict):
         d, op = self.dev, c["op"]
@@ -88,37 +206,45 @@ class Session:
         if not d:
             raise VdevError("still starting")
         if op == "wake":
-            d.wake(c.get("by", "ok"))
+            d.wake(c.get("by", "ok"), self.asleep_s())
         elif op == "touch":
-            d.touch(bool(c["down"]), c["x"], c["y"])
+            down = bool(c["down"])
+            self.press("touch", down, lambda: d.touch(down, c["x"], c["y"]))
         elif op == "button":
-            if c["name"] != "pwr":
-                (d.hold if c["down"] else d.release)(c["name"])
-            elif not c["down"]:
+            name, down = str(c["name"]), bool(c["down"])
+            if name != "pwr":
+                self.press(name, down, lambda: (d.hold if down else d.release)(name))
+            elif not down:
                 d._cmd("pmu_key", long=c.get("ms", 0) >= 1000)
         elif op == "set":
             d.set(**{k: float(v) for k, v in c["inputs"].items()})
         elif op == "fault":
             d.fault(str(c["name"]), int(c["count"]))
+        elif op == "clear_faults":
+            d.clear_faults()
         elif op == "link":
             d.wifi(link=bool(c["up"]))
         elif op == "verb":
             d.backend.send(str(c["text"]))
-        elif op == "mic":  # opt-in host microphone, 16 kHz s16le
-            d.mic_live(base64.b64decode(c["pcm"]))
+        elif op == "mic_host":  # opt-in host microphone
+            self.listen(bool(c["on"]))
+        elif op == "mic":  # 16 kHz s16le from it; nothing is kept once it is off
+            if self.mic_on and d.asleep is None:
+                d.mic_live(base64.b64decode(c["pcm"]))
         elif op == "mic_fixture":
-            d._cmd("mic")
-            if c.get("tone"):
-                d.mic(tone(float(c["tone"]), 2), loop=True)
+            self.fixture = float(c["tone"])
+            self.play_fixture()
         else:
             raise VdevError(f"unknown op {op}")
 
     def poll(self, since: int, frame: str, sound: bool) -> dict:
         d = self.dev
-        out: dict = {"seq": self.seq, "events": [e for n, e in self.log if n > since], "error": self.error}
+        out: dict = {"seq": self.seq, "events": [e for n, e in self.log if n > since], "error": self.error,
+                     "boot": self.boots, "mic_on": self.mic_on, "fixture": self.fixture}
         if not d:
             return out
         out["info"] = d.info
+        out["link"] = d.link
         out["asleep"] = d.asleep and d.asleep["detail"]
         out["reply"] = next(reversed(d.backend.replies.values()), None)
         if d.asleep is None and not self.error:
@@ -128,8 +254,9 @@ class Session:
             if tag != frame:
                 out["png"] = base64.b64encode(png(w, h, rgb)).decode()
             out["telemetry"] = d.telemetry()
+            pcm = d.speaker(clear=True)  # also when nobody listens: turning it on starts now
             if sound:
-                out["pcm"] = base64.b64encode(d.speaker(new_only=True).tobytes()).decode()
+                out["pcm"] = base64.b64encode(pcm.tobytes()).decode()
         return out
 
 
@@ -170,17 +297,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise VdevError(f"unknown board {board}")
             with self.starting:
                 if board not in self.sessions:
-                    self.sessions[board] = Session(board, self.fresh)
-            s = self.sessions[board]
-            with s.lock:
-                problem = ""
-                for op in c.get("ops", []):
-                    try:
-                        s.do(op)
-                    except (VdevError, KeyError, ValueError, TypeError) as e:
-                        problem = str(e)
-                out = s.poll(int(c.get("since", 0)), str(c.get("frame", "")), bool(c.get("sound")))
-                out["error"] = out["error"] or problem
+                    self.sessions[board] = Session(board, self.fresh).start()
+            out = self.sessions[board].handle(c)
             self.reply(200, json.dumps(out).encode())
         except (VdevError, KeyError, ValueError, TypeError) as e:
             self.reply(400, json.dumps({"error": str(e)}).encode())

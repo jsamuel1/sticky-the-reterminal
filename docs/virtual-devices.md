@@ -12,7 +12,8 @@ on a real board.
 
 ## Run it
 
-Needs Linux, a C++20 compiler, CMake 3.16+ and Python 3.10+. No ESP-IDF.
+Needs Linux, a C++20 compiler, CMake 3.18+ and Python 3.10+. No ESP-IDF.
+With Node 20+ the suite also tests the browser page's script.
 
 ```sh
 tools/vdev/serve.py                  # http://127.0.0.1:8737/ — all three boards
@@ -25,6 +26,13 @@ VDEV_ASAN=1 tests/vdev/run.sh test_input   # AddressSanitizer + UBSan
 In the browser you can touch the glass, press the buttons, send relay verbs,
 move the sensors, break parts, and put a device to sleep and wake it. **Play
 device sound here** and **Use my microphone** are off until you turn them on.
+
+- An action goes to the board you made it on, with the time you made it. A slow
+  answer from the server does not turn a tap into a long press.
+- Your microphone works for one board. It turns off when you switch board or
+  restart the device, and nothing already recorded is used after that.
+- **Power cycle** keeps the sliders, the Wi-Fi switch and the microphone fixture.
+  Any restart clears armed faults.
 
 From Python:
 
@@ -78,7 +86,8 @@ list and `sdkconfig` are read from the firmware tree at build time.
 | Part | How | Limits |
 |---|---|---|
 | FreeRTOS, `esp_timer` | One thread, switched only at blocking calls, on a virtual clock | No preemption, no second core: races that need either cannot appear |
-| I2C chips | Register level, on the board's own pins | Transfers take no time |
+| I2C chips | Register level, on the board's own pins. Probes and transfers meet the same faults | Transfers take no time |
+| Clock chip | Runs on through resets, sleep and power cuts, as on its battery | No drift |
 | E-ink panel | Decodes the driver's commands; BUSY lasts as long as the scenario says | No ghosting or waveforms |
 | Colour panels | At the `esp_lcd` call level | The ST7796 and CO5300 command sets are not checked |
 | Microphone, speaker | At the I2S DMA ring, at the exact sample rate | No analogue behaviour; codec registers are not checked |
@@ -103,11 +112,12 @@ and from the chime name down to the samples or piezo tone.
 - **Input** is a 16 kHz WAV (`d.mic_wav`), generated samples (`d.mic`), or your
   own microphone in the browser. The same fixture gives the same recording,
   sample for sample.
-- **Output** is captured. `d.speaker()` returns the PCM that reached the
-  amplifier while it was on. The reTerminal gives `buzzer` events with
-  frequency and duty, because it has no PCM output.
+- **Output** is captured as it plays. `d.speaker()` returns the PCM that left the
+  DMA ring while the amplifier was on, newest 60 seconds. The reTerminal gives
+  `buzzer` events with frequency and duty, because it has no PCM output.
 - **Buffering** is counted: `rx_overrun_frames` when a recording falls behind,
-  `tx_underrun_frames` when a sound has a hole in it.
+  `tx_underrun_frames` when a sound has a hole in it. The hole is in the captured
+  PCM too, as silence of that length.
 
 The suite covers start and stop, amplifier timing, a stalled reader and writer,
 a stopped clock, a missing codec, a failed start, no memory, and silence. None of
@@ -127,6 +137,9 @@ are in `tools/vdev/src/main.cpp`; the common ones:
 | Audio | `i2s_new`, `i2s_init`, `i2s_enable`, `i2s_read_timeout`, `i2s_read_stall`, `i2s_write_timeout`, `i2s_write_stall` |
 | Data | `sht40_crc`, `touch_garbage`, `adc`, `nvs_write`, `sd_io`, `sd_data` |
 | Memory | `alloc` (with `alloc_fault_min`), `task_create`, `queue_create` |
+
+`d.power_cycle(off_s)` cuts the power for that long, and `d.wake("ok", after_s)`
+wakes a sleeping device after that long. The clock chip shows the difference.
 
 The network fails through the backend: `backend.down = "connect"` or
 `"timeout"`, a reply with `cut_after`, a stream that resets, or
@@ -152,6 +165,12 @@ ESP32-S3 CPU load, heap, PSRAM or screen refresh time. Virtual latency contains
 the firmware's own waiting (polling, delays, debounce) plus the e-ink BUSY time
 the scenario sets. It contains no computing, bus or display time.
 
+`tap_to_first_frame` has two latencies, both from the moment the finger lifts.
+`virtual_latency_ms` ends when the inverted button is sent to the simulated
+glass, before any e-ink BUSY time. `flash_cycle_ms` ends when the button has been
+drawn back, so it includes the firmware's 220 ms hold and, on the reTerminal, two
+BUSY periods.
+
 After an intended change: `tests/vdev/bench.py --update`, and explain the diff.
 
 ## What only hardware can tell you
@@ -175,8 +194,9 @@ Both candidates were checked on 26 December 2026.
 
 ### Espressif QEMU
 
-Version `esp_develop_9.2.2_20261109`, with the three images CI built from
-`2169e086`. `tools/vdev/qemu_spike.py` repeats the runs.
+Release [`esp-develop-9.2.2-20261109`](https://github.com/espressif/qemu/releases/tag/esp-develop-9.2.2-20261109)
+(its binary reports `esp_develop_9.2.2_20261109`), with the three images CI built
+from `2169e086`. `tools/vdev/qemu_spike.py` repeats the runs.
 
 - **It runs our firmware's real instructions, up to the first screen.** The
   reTerminal image boots, finds its 8 MB PSRAM, enters `app_main`, passes the

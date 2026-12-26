@@ -4,7 +4,7 @@
  "host": {
   "machine": "x86_64",
   "system": "Linux",
-  "calibration_us": 4104.7
+  "calibration_us": 4245.6
  },
  "boards": {
   "reterminal": {
@@ -20,7 +20,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 1668.3
+     "cpu_us_min": 1669.0
     }
    },
    "render_list": {
@@ -35,7 +35,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 1825.9
+     "cpu_us_min": 1823.3
     }
    },
    "render_chart": {
@@ -50,7 +50,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 1581.9
+     "cpu_us_min": 1589.6
     }
    },
    "render_qr": {
@@ -65,7 +65,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 2253.4
+     "cpu_us_min": 2244.9
     }
    },
    "render_chat": {
@@ -80,7 +80,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 2338.6
+     "cpu_us_min": 2335.3
     }
    },
    "relay_scroll": {
@@ -95,13 +95,14 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 2404.9
+     "cpu_us_min": 2421.5
     }
    },
-   "touch_to_ack": {
+   "tap_to_first_frame": {
     "iterations": 12,
     "model": {
-     "virtual_latency_ms": 1110.0,
+     "virtual_latency_ms": 89.971,
+     "flash_cycle_ms": 1110.0,
      "allocations": 58.33,
      "allocated_bytes": 194866,
      "peak_bytes": 338977,
@@ -110,7 +111,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 3795.4
+     "cpu_us_min": 3797.5
     }
    },
    "relay_status": {
@@ -125,7 +126,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 1098.4
+     "cpu_us_min": 1102.1
     }
    },
    "voice_2s_record_upload_ask": {
@@ -140,7 +141,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 13500.7
+     "cpu_us_min": 14695.5
     }
    },
    "say_with_chime": {
@@ -155,7 +156,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 2594.2
+     "cpu_us_min": 2615.2
     }
    },
    "idle_60s": {
@@ -170,7 +171,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 12539.6
+     "cpu_us_min": 12588.2
     }
    }
   },
@@ -187,7 +188,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 303.5
+     "cpu_us_min": 303.9
     }
    },
    "render_list": {
@@ -202,7 +203,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 442.5
+     "cpu_us_min": 447.3
     }
    },
    "render_chart": {
@@ -217,7 +218,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 204.8
+     "cpu_us_min": 206.8
     }
    },
    "render_qr": {
@@ -232,7 +233,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 761.5
+     "cpu_us_min": 750.1
     }
    },
    "render_chat": {
@@ -247,7 +248,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 650.9
+     "cpu_us_min": 655.8
     }
    },
    "relay_scroll": {
@@ -262,13 +263,14 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 1201.2
+     "cpu_us_min": 1194.3
     }
    },
-   "touch_to_ack": {
+   "tap_to_first_frame": {
     "iterations": 12,
     "model": {
-     "virtual_latency_ms": 240.0,
+     "virtual_latency_ms": 19.996,
+     "flash_cycle_ms": 240.0,
      "allocations": 52.5,
      "allocated_bytes": 2752,
      "peak_bytes": 254959,
@@ -277,7 +279,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 2766.3
+     "cpu_us_min": 2745.5
     }
    },
    "relay_status": {
@@ -292,7 +294,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 1050.2
+     "cpu_us_min": 1062.3
     }
    },
    "voice_2s_record_upload_ask": {
@@ -307,7 +309,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 6660.7
+     "cpu_us_min": 6524.8
     }
    },
    "say_with_chime": {
@@ -322,7 +324,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 2576.4
+     "cpu_us_min": 2547.3
     }
    },
    "idle_60s": {
@@ -337,7 +339,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 11558.5
+     "cpu_us_min": 11950.8
     }
    }
   },
@@ -354,7 +356,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 320.2
+     "cpu_us_min": 304.7
     }
    },
    "render_list": {
@@ -369,7 +371,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 476.5
+     "cpu_us_min": 448.2
     }
    },
    "render_chart": {
@@ -384,7 +386,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 224.7
+     "cpu_us_min": 210.9
     }
    },
    "render_qr": {
@@ -399,7 +401,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 1006.5
+     "cpu_us_min": 1014.9
     }
    },
    "render_chat": {
@@ -414,7 +416,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 691.3
+     "cpu_us_min": 678.7
     }
    },
    "relay_scroll": {
@@ -429,13 +431,14 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 1256.5
+     "cpu_us_min": 1247.0
     }
    },
-   "touch_to_ack": {
+   "tap_to_first_frame": {
     "iterations": 12,
     "model": {
-     "virtual_latency_ms": 240.0,
+     "virtual_latency_ms": 19.996,
+     "flash_cycle_ms": 240.0,
      "allocations": 52.5,
      "allocated_bytes": 2752,
      "peak_bytes": 274927,
@@ -444,7 +447,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 2810.9
+     "cpu_us_min": 2859.5
     }
    },
    "relay_status": {
@@ -459,7 +462,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 1087.3
+     "cpu_us_min": 1078.8
     }
    },
    "voice_2s_record_upload_ask": {
@@ -474,7 +477,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 6656.2
+     "cpu_us_min": 6447.6
     }
    },
    "say_with_chime": {
@@ -489,7 +492,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 2628.9
+     "cpu_us_min": 2596.9
     }
    },
    "idle_60s": {
@@ -504,7 +507,7 @@
     },
     "leak_bytes_per_iteration": 0.0,
     "host": {
-     "cpu_us_min": 12421.2
+     "cpu_us_min": 12169.5
     }
    }
   }
