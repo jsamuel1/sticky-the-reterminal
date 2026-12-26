@@ -1,83 +1,9 @@
 // The script of tools/vdev/viewer.html against a stub page and a server that
 // answers when the test says. Synthetic sound only. Run by test_viewer.py.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
+import { open, settle } from "./viewer_page.mjs";
 
-const html = readFileSync(new URL("../../tools/vdev/viewer.html", import.meta.url), "utf8");
-const script = html.match(/<script>([^]*)<\/script>/)[1];
-const settle = async () => { for (let i = 0; i < 20; ++i) await new Promise(setImmediate); };
-
-class Element {
-  constructor(id = "") { this.id = id; this.attributes = {}; this.children = []; this.childNodes = []; this.textContent = ""; this.width = 320; this.height = 480; }
-  get firstChild() { return this.childNodes[0]; }
-  setAttribute(k, v) { this.attributes[k] = String(v); }
-  getAttribute(k) { return this.attributes[k]; }
-  append(...c) {
-    this.children.push(...c.filter(x => x instanceof Element));
-    this.childNodes.push(...c.map(data => ({ data, remove: () => this.childNodes.shift() })));
-  }
-  replaceChildren(...c) { this.children = c; }
-  setPointerCapture() {}
-  getContext() { return { drawImage: i => { this.shows = i.src.split(",").at(-1); } }; }
-  getBoundingClientRect() { return { left: 0, top: 0, width: this.width, height: this.height }; }
-}
-
-function open() {
-  const elements = {}, requests = [], sources = [], permissions = [], images = [], contexts = [];
-  let now = 1000;
-  const get = id => elements[id] ??= new Element(id);
-  class AudioContext {
-    constructor() { this.fails("AudioContext"); this.closed = false; this.destination = {}; contexts.push(this); }
-    fails(at) { if (p.broken === at) throw new Error("no " + at); }
-    createScriptProcessor() { this.fails("ScriptProcessor"); const s = { connect: () => this.fails("output") }; sources.push(s); return s; }
-    createMediaStreamSource() { this.fails("source"); return { connect: () => this.fails("input") }; }
-    resume() {}
-    close() { this.closed = true; }
-  }
-  const world = {
-    document: { getElementById: get, createElement: () => new Element() },
-    location: { hash: "" }, performance: { timeOrigin: 0, now: () => now },
-    navigator: { mediaDevices: { getUserMedia: () => new Promise((yes, no) => permissions.push({ yes, no })) } },
-    fetch: (_, o) => new Promise((answer, fail) => requests.push({ fail, body: JSON.parse(o.body), answer: d => answer({ ok: true, json: async () => d }) })),
-    AudioContext, Image: class { constructor() { images.push(this); } set src(s) { this.data = s; if (!p.slow) setImmediate(() => this.onload()); } get src() { return this.data; } }, Option: class extends Element {}, addEventListener: (k, f) => { world["on" + k] = f; },
-    setInterval: () => 0, setTimeout: f => { setImmediate(f); }, btoa, atob, console,
-  };
-  const boots = { reterminal: 1, fnk0104s: 1, amoled18: 1 };
-  const p = {
-    get, requests, sources, permissions, images, contexts, boots, world, slow: false, broken: "",
-    pass: ms => { now += ms; },
-    /** Answer the request in flight as its board would, and return its body. */
-    async answer(extra = {}) {
-      const r = requests.shift();
-      const eink = r.body.board === "reterminal";
-      const frame = extra.frame ?? "home of " + r.body.board;
-      r.answer({ seq: 9, events: [], error: "", frame, ...(r.body.view && r.body.frame !== frame ? { png: frame } : {}), boot: boots[r.body.board], mic_on: false, fixture: 440, link: true,
-        info: { board: r.body.board, name: r.body.board, width: 320, height: 480, buttons: { ok: 0, ...(eink && { up: 1 }), ...(r.body.board === "amoled18" && { pwr: true }) }, caps: { eink } },
-        state: { card_id: "c", rotation: 0, locked: false, inputs: {}, faults: [] }, ...extra });
-      await settle();
-      return r.body;
-    },
-    /** The request in flight fails: to the page, its fate at the server is unknown. */
-    async fail() {
-      const r = requests.shift();
-      r.fail(new Error("gone"));
-      await settle();
-      return r.body;
-    },
-    /** The next poll of the page's timer, answered. */
-    async poll(extra) { world.tick(); return p.answer(extra); },
-    board: name => get("boards").children.find(b => b.textContent === name).onclick(),
-    verb: text => get("verb").onsubmit({ preventDefault() {}, target: { v: { value: text } } }),
-    button: i => get("buttons").children[i],
-    finger: (kind, x, y, id = 1) => get("glass")["onpointer" + kind]({ type: "pointer" + kind, pointerId: id, clientX: x, clientY: y }),
-    stream: () => { const t = { stopped: false, stop() { this.stopped = true; } }; return { t, getTracks: () => [t] }; },
-    say: (n = 1) => sources.at(-n).onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(1024).fill(.5) } }),
-  };
-  vm.runInNewContext(script, world);
-  return p;
-}
 const kinds = body => body.ops.map(o => o.op);
 
 test("an action goes to the board it was made on, though a poll was in flight", async () => {
@@ -242,11 +168,135 @@ test("sound that cannot start does not read as on", async () => {
   p.get("play").onclick();
   assert.notEqual(p.get("play").getAttribute("aria-pressed"), "true");
   assert.match(p.get("snd").textContent, /^Sound not available/);
-  assert.equal((await p.poll()).sound, false);
+  assert.equal((await p.poll()).sound, undefined);
   p.broken = "";
   p.get("play").onclick();
   assert.equal(p.get("play").getAttribute("aria-pressed"), "true");
-  assert.equal((await p.poll()).sound, true);
+  assert.ok((await p.poll()).sound);
+});
+
+// ---- sound that is on its way when it is turned off ----
+const PCM = Buffer.alloc(64000).toString("base64");  // 2 s
+const BEEP = [{ event: "buzzer", t_us: 0, hz: 800, duty: 128 }, { event: "buzzer", t_us: 2e6, hz: 0 }];
+
+/** The page with its sound on, and past the first answer. */
+async function hearing() {
+  const p = open();
+  await p.answer();
+  p.get("play").onclick();
+  await p.poll();
+  return p;
+}
+const OFF = [["off", p => p.get("play").onclick()], ["a board switch", p => p.board("fnk0104s")], ["a power cycle", p => p.get("reboot").onclick()]];
+for (const [source, news] of [["speaker", { pcm: PCM }], ["buzzer", { events: BEEP }]]) {
+  for (const [what, act] of OFF) {
+    for (const [when, ms] of [["not begun", 0], ["playing", 1000]]) {
+      test(`${what} silences ${source} sound that has ${when}`, async () => {
+        const p = await hearing();
+        await p.poll(news);
+        await p.poll(news);
+        p.pass(ms);
+        const [first, second] = p.audible();
+        assert.deepEqual([p.audible().length, first.from > 1000 + ms, second.from >= first.to], [2, !ms, true]);
+        act(p);
+        assert.deepEqual(p.audible(), []);
+        assert.equal(p.get("play").getAttribute("aria-pressed"), String(what !== "off"));
+      });
+    }
+  }
+  test(`${source} sound asked for before off is not played after on`, async () => {
+    const p = await hearing();
+    await p.poll(news);
+    p.world.tick();                  // asked, and not yet answered
+    p.get("play").onclick();
+    p.get("play").onclick();
+    const old = await p.answer(news);
+    assert.deepEqual(p.audible(), []);
+    // The device is told that this is another window; its first answer still
+    // lists the notes that came before it.
+    const now = await p.poll({ events: BEEP });
+    assert.ok(old.sound && now.sound && old.sound !== now.sound);
+    assert.deepEqual(p.audible(), []);
+    // And the normal control: what comes after that plays, and at once.
+    await p.poll(news);
+    assert.deepEqual(p.audible().map(n => [n.from, n.to]), [[1050, 3050]]);
+    p.get("play").onclick();
+    assert.deepEqual([p.audible(), (await p.poll(news)).sound, p.audible(), p.contexts.map(c => c.closed)], [[], undefined, [], [true, true]]);
+  });
+}
+
+test("a note cut off by a restart is not drawn out into the next boot", async () => {
+  const p = await hearing();
+  await p.poll({ events: [BEEP[0], { event: "boot", reset: "panic" }, { event: "buzzer", t_us: 9e6, hz: 0 }] });
+  assert.deepEqual(p.audible(), []);
+});
+
+// ---- who may end a press, and how ----
+test("only what pressed a button completes it", async () => {
+  const mouse = 1, touch = 7, space = { key: " ", code: "Space", preventDefault() {} };
+  const down = { pointer: b => b.onpointerdown({ pointerId: mouse }), key: b => b.onkeydown(space) };
+  const other = [b => b.onpointerup({ pointerId: touch }), b => b.onpointercancel({ pointerId: touch }), b => b.onkeyup({ key: "Shift", code: "ShiftLeft" }), b => b.onkeyup({ key: "Enter", code: "Enter" }),
+    b => { b.onpointerdown({ pointerId: touch }); b.onpointerup({ pointerId: touch }); }, b => b.onpointerdown({ pointerId: mouse, button: 2 })];
+  const ends = {
+    pointer: [[b => b.onpointerup({ pointerId: mouse })], [b => b.onpointercancel({ pointerId: mouse }), true], [b => b.onkeyup(space), null]],
+    key: [[b => b.onkeyup(space)], [b => b.onpointerup({ pointerId: mouse }), null]] };
+  for (const name of ["AI / BOOT", "PWR"]) {
+    for (const by of ["pointer", "key"]) {
+      for (const [end, cut] of [...ends[by], [b => b.onblur(), true], [(b, p) => p.world.onblur(), true], [(b, p) => p.board("fnk0104s"), true]]) {
+        const p = open({ board: "amoled18" });
+        await p.answer();
+        const b = p.get("buttons").children.find(x => x.textContent === name);
+        down[by](b);
+        const { ops: [press] } = await p.answer();
+        for (const f of other) f(b);
+        assert.equal(p.requests.length, 0);
+        end(b, p);
+        if (cut === null) { assert.equal(p.requests.length, 0); continue; }
+        assert.deepEqual((await p.answer()).ops.map(o => [o.id, o.down, o.cut]), [[press.id, false, cut]]);
+        for (const [f] of ends[by]) f(b);
+        assert.equal((await p.poll()).ops.length, 0);
+      }
+    }
+  }
+});
+
+test("a finger the browser took away is cut short, not lifted", async () => {
+  for (const [end, cut] of [[p => p.finger("up", 10, 20), false], [p => p.finger("cancel", 10, 20), true], [p => p.world.onblur(), true], [p => p.board("fnk0104s"), true]]) {
+    const p = open();
+    await p.answer();
+    p.get("glass").onpointerdown({ pointerId: 1, button: 2, clientX: 10, clientY: 20 });
+    assert.equal(p.requests.length, 0);
+    p.finger("down", 10, 20);
+    await p.answer();
+    p.finger("up", 10, 20, 2);
+    p.finger("cancel", 10, 20, 2);
+    assert.equal(p.requests.length, 0);
+    end(p);
+    assert.deepEqual((await p.answer()).ops.map(o => [o.down, o.cut]), [[false, cut]]);
+  }
+});
+
+test("when an end goes missing, the page says whether the press was cut short", async () => {
+  const p = open({ board: "amoled18" });
+  await p.answer();
+  const ids = [];
+  for (const kind of ["cancel", "up"]) {
+    p.finger("down", 1, 1);
+    ids.push((await p.fail()).ops[0].id);
+    p.finger(kind, 1, 1);
+    await p.fail();
+  }
+  const { cut } = await p.poll();
+  assert.deepEqual(cut, [ids[0]]);
+  assert.equal((await p.poll()).cut, undefined);
+  // A PWR press cut short was to do nothing: there is nothing to be unsure about.
+  const pwr = p.button(1);
+  pwr.onpointerdown({ pointerId: 1 });
+  await p.answer();
+  pwr.onpointercancel({ pointerId: 1 });
+  await p.fail();
+  await p.poll();
+  assert.equal(p.get("error").textContent, "");
 });
 
 // ---- a request that fails ----

@@ -47,7 +47,8 @@ class Page:
         self.seen = 0.0   # when it last spoke
         self.request = 0  # the number of its newest request
         self.mark: tuple[float, float] | None = None  # its last action: (its ms, Session.clock)
-        self.pcm: bytearray | None = None  # sound it has not fetched; None: not listening
+        self.window = None  # which turning-on of its sound it listens for; None: off
+        self.pcm: bytearray | None = None  # sound of that window it has not fetched
 
 
 class Session:
@@ -65,9 +66,13 @@ class Session:
     That news can also be lost. So every request says what its page still holds,
     and anything the device holds for that page beyond that is let go. A press is
     known by its page and number: another copy of the viewer cannot end it or
-    keep it alive, and hearing the same thing twice changes nothing. The PWR key
-    acts when it comes up, so only the page's own end of an accepted press counts:
-    one that was refused, or that the server had to end, does nothing.
+    keep it alive, and hearing the same thing twice changes nothing.
+
+    PWR and the glass act when they are let go, so the end of a press says whether
+    the user completed it or it was cut short: the browser took the pointer away,
+    the page went, the board was switched. A cut finger or PWR press does nothing.
+    Neither does a PWR press whose end was lost. The other buttons are pins, which
+    can only go up again: the firmware sees them released, however that came about.
 
     A page acts on what it sees, so each action names the boot it was made for,
     and does nothing to a later one. Every press, and the permission to use the
@@ -170,15 +175,16 @@ class Session:
             self.advance(min(due - self.clock, FOLLOW_MS if owner else CATCH_UP_MS))
         page.mark = (at, self.clock)
 
-    def let_go(self, names):
-        """End these presses, "mic" among them, where they have not ended already."""
+    def let_go(self, names, lifted=()):
+        """End these presses, "mic" among them, where they have not ended already.
+        They are cut short, except for a finger that is known to have been lifted."""
         for name in names:
             if self.held.pop(name, None) is None:
                 continue
             if name == "mic":
                 self.dev.mic_host(False)
             elif name == "touch":
-                self.dev.touch(False, 0, 0)
+                self.dev.touch(False, 0, 0) if name in lifted else self.dev.touch_cut()
             elif name != "pwr":  # which has done nothing yet, and now never will
                 self.dev.release(name)
 
@@ -194,9 +200,11 @@ class Session:
             claims.add((self.input_of(op), op.get("id")))
         over = [name for name, (owner, n) in self.held.items() if owner == page and (name, n) not in claims]
         if over:
+            lifted = []
             if "lost" in c:  # when the first release that went missing was made
+                lifted = [name for name in over if self.held[name][1] not in c.get("cut", [])]
                 self.follow(page, float(c["lost"]))
-            self.let_go(over)
+            self.let_go(over, lifted)
 
     def step(self):
         """The wall clock's turn."""
@@ -261,10 +269,13 @@ class Session:
                 self.follow(name, float(c["now"]))
             out = {"error": self.error}
             if c.get("view", True):
+                window = c.get("sound") or None
+                if window != page.window:  # what an earlier one left unfetched is not for this one
+                    page.window, page.pcm = window, None
                 out = self.poll(int(c.get("since", 0)), str(c.get("frame", "")))
-                if c.get("sound"):
+                if window:
                     out["pcm"] = base64.b64encode(page.pcm or b"").decode()
-                page.pcm = bytearray() if c.get("sound") else None  # what plays from here on
+                    page.pcm = bytearray()  # what plays from here on
                 out["mic_on"] = self.held.get("mic", (None,))[0] == name
             out["error"], out["refused"] = out["error"] or problem, refused
             page.seen = time.monotonic()
@@ -285,6 +296,9 @@ class Session:
         if name and (not on or c.get("move")):
             # The rest of a press. If that press is over, there is nothing left to do.
             if self.held.get(name) == me:
+                if not on and c.get("cut"):
+                    self.let_go([name])
+                    return
                 if not on:
                     del self.held[name]
                 self.press(name, on, c)

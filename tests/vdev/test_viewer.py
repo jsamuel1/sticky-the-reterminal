@@ -17,6 +17,17 @@ from vdev import dominant_hz, read_wav, tone
 import serve
 
 
+PAGE = pathlib.Path(__file__).with_name("viewer_page.mjs")
+
+
+def node_or_skip(test: unittest.TestCase) -> str:
+    """Skipped without Node, except in CI."""
+    node = shutil.which("node")
+    if not node and not os.environ.get("CI"):
+        test.skipTest("Node is not installed")
+    return node or "node"
+
+
 class Server(Scenario):
     """Sessions without their wall-clock thread: time moves only as a test says."""
 
@@ -344,6 +355,95 @@ class Server(Scenario):
                 self.assertEqual(self.pwr_heard(s), [])
                 self.assertIsNone(s.dev.asleep)
 
+    def play(self, board: str, *steps):
+        """These gestures in the page's own script, sent to this server."""
+        r = subprocess.run([node_or_skip(self), str(PAGE), f"http://127.0.0.1:{self.port}", board, json.dumps(steps)],
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_pwr_from_the_page_acts_only_for_the_pointer_or_key_that_pressed_it(self):
+        b, space, shift = "amoled18", {"key": " ", "code": "Space"}, {"key": "Shift", "code": "ShiftLeft"}
+
+        def pwr(what, **event):
+            return ["PWR", what, event]
+        by_pointer, by_key = pwr("pointerdown", pointerId=7), pwr("keydown", **space)
+        lifted, key_up = pwr("pointerup", pointerId=7), pwr("keyup", **space)
+        cancelled, other_key, other_pointer = pwr("pointercancel", pointerId=7), pwr("keyup", **shift), pwr("pointerup", pointerId=8)
+        long, short = ["pass", 1300], ["pass", 80]
+        for name, steps, heard in (
+                ("pointer, short", [by_pointer, short, lifted], ["short"]),
+                ("pointer, long", [by_pointer, long, lifted], ["long - sleeping"]),
+                ("key, short", [by_key, short, key_up], ["short"]),
+                ("key, long", [by_key, long, key_up], ["long - sleeping"]),
+                ("cancelled", [by_pointer, long, cancelled, lifted], []),
+                ("cancelled early", [by_pointer, short, cancelled, lifted], []),
+                ("focus moved", [by_key, long, pwr("blur"), key_up], []),
+                ("window left", [by_pointer, long, ["window", "blur", {}], lifted], []),
+                ("another key", [by_key, long, other_key], []),
+                ("another pointer", [by_pointer, long, other_pointer], []),
+                ("another key, then its own", [by_key, short, other_key, long, key_up], ["long - sleeping"]),
+                ("another pointer, then its own", [by_pointer, short, other_pointer, lifted], ["short"])):
+            with self.subTest(name):
+                s = self.session(b, pair=True)
+                self.play(b, *steps)
+                self.assertEqual(self.pwr_heard(s), heard)
+                self.assertEqual(s.dev.asleep is not None, heard == ["long - sleeping"])
+
+    def test_a_cancelled_button_does_not_stay_down(self):
+        for b in BOARDS:
+            with self.subTest(board=b):
+                s = self.session(b, pair=True)
+                self.play(b, ["AI / BOOT", "pointerdown", {"pointerId": 7}], ["pass", 900], ["AI / BOOT", "pointercancel", {"pointerId": 7}])
+                self.assertEqual(s.held, {})
+                s.advance(9000)
+                self.assertEqual(s.dev.backend.uploads, 1)
+                if b in COLOUR:  # it talks for as long as it is down
+                    self.assertLess(len(s.dev.backend.media[-1]), 1.5 * 32000)
+
+    def test_a_finger_taps_only_if_it_was_lifted(self):
+        b_card = {"type": "text", "card_id": "t", "title": "t", "body": "b", "buttons": [{"id": "a", "label": "a"}]}
+        for b in BOARDS:
+            s = self.session(b, pair=True)
+
+            def taps() -> int:
+                nonlocal seen
+                before = seen
+                s.advance(3000)
+                seen = s.seq
+                return sum(n > before and e.get("msg", "").startswith("tap on button") for n, e in s.log)
+            seen = s.seq
+            s.dev.card(b_card)
+            r = s.dev.region("a")
+            x, y = r["x"] + r["w"] // 2, r["y"] + r["h"] // 2
+            down, wait = ["glass", "pointerdown", {"pointerId": 7, "clientX": x, "clientY": y}], ["pass", 90]
+            lifted, cancelled, other = (["glass", what, {"pointerId": n, "clientX": x, "clientY": y}]
+                                        for what, n in (("pointerup", 7), ("pointercancel", 7), ("pointerup", 8)))
+            for name, steps, n in (("lifted", [lifted], 1), ("cancelled", [cancelled, lifted], 0), ("window left", [["window", "blur", {}], lifted], 0),
+                                   ("another pointer", [other], 0), ("lifted again", [lifted], 1)):
+                with self.subTest(name, board=b):
+                    self.play(b, down, wait, *steps)
+                    if name == "another pointer":  # and then the page is gone, its finger still down
+                        for page in s.pages.values():
+                            page.seen -= serve.GONE_S
+                        s.step()
+                    self.assertEqual(s.held, {})
+                    self.assertEqual(taps(), n)
+            for name, cut, n in (("its end was lost", [], 1), ("so was that it was cut short", [5], 0)):
+                with self.subTest(name, board=b):
+                    self.post(b, self.at(0, op="touch", id=5, down=True, x=x, y=y))
+                    up = self.at(90)["at"]
+                    self.post(b, holding={}, lost=up, cut=cut)
+                    self.assertEqual((s.held, taps()), ({}, n))
+            s.dev.card(LIST)
+            before, cy = s.dev.frame_hash(), s.dev.info["height"] // 2
+            for cut in (True, False):
+                swipe = [self.at(0, op="touch", id=6, down=True, x=100, y=cy + 60),
+                         *[self.at(40, op="touch", id=6, down=True, move=True, x=100, y=cy + 60 - 30 * i) for i in range(1, 5)]]
+                with self.subTest("swipe", board=b, cut=cut):
+                    self.post(b, *swipe, self.at(40, op="touch", id=6, down=False, cut=cut, x=100, y=cy - 60))
+                    s.advance(3000)
+                    self.assertEqual(s.dev.frame_hash() == before, cut)
+
     def test_a_button_the_board_lacks_is_an_error(self):
         for b, name in (("reterminal", "pwr"), ("fnk0104s", "pwr"), ("amoled18", "up")):
             with self.subTest(board=b):
@@ -615,6 +715,19 @@ class Server(Scenario):
         self.post("fnk0104s")
         self.assertEqual(self.post("fnk0104s", sound=True)["pcm"], "")
 
+    def test_sound_turned_on_again_starts_from_there(self):
+        for b in COLOUR:
+            with self.subTest(board=b):
+                s = self.session(b, pair=True)
+                self.post(b, sound=1)
+                s.dev.backend.send("say hello")
+                s.advance(8000)
+                self.post(b, page="b")  # another tab's poll takes the sound from the device
+                self.assertEqual(self.post(b, sound=2)["pcm"], "", "sound of the window before")
+                s.dev.backend.send("say hello")
+                s.advance(8000)
+                self.assertGreater(len(self.post(b, sound=2)["pcm"]), 1000)
+
     def test_every_tab_that_listens_hears_all_of_it(self):
         s = self.session("fnk0104s", pair=True)
         heard = {"a": b"", "b": b""}
@@ -632,12 +745,9 @@ class Server(Scenario):
 
 class Page(unittest.TestCase):
     def test_script(self):
-        """Queue ownership, gestures and microphone permission, in the page's own
-        script. Skipped without Node, except in CI."""
-        node = shutil.which("node")
-        if not node and not os.environ.get("CI"):
-            self.skipTest("Node is not installed")
-        r = subprocess.run([node or "node", "--test", str(pathlib.Path(__file__).with_name("viewer_page_test.mjs"))],
+        """Queue ownership, gestures, sound and microphone permission, in the page's
+        own script."""
+        r = subprocess.run([node_or_skip(self), "--test", str(PAGE.with_name("viewer_page_test.mjs"))],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 

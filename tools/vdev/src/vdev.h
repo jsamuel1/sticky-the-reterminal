@@ -83,7 +83,8 @@ void i2c_attach(int port, int sda, int scl, uint8_t addr, I2cChip *chip);
 bool i2c_has(const std::string &chip);
 void i2c_stats(cJSON *obj);
 void board_chips();                            // boards.cpp: attach this board's parts
-void touch(bool down, int x, int y);           // glass coordinates
+// Glass coordinates. `cut`: the finger is gone without having been lifted.
+void touch(bool down, int x, int y, bool cut);
 void pmu_key(bool long_press);
 
 int pin(int gpio);                             // level the outside world sees

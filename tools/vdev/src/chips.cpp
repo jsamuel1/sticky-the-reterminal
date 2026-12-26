@@ -44,6 +44,11 @@ struct Regs : vdev::I2cChip {
 
 // ---- touch ------------------------------------------------------------------
 struct { bool down = false; int x = 0, y = 0; } g_finger;
+// Polls the controller still leaves unanswered. The shipped drivers drop a
+// finger that was down when the bus went quiet, and do not take it for a tap.
+// The slowest of them gives up on the fourth.
+int g_silent = 0;
+bool touch_answers() { return g_silent == 0 || (--g_silent, false); }
 
 #if defined(CONFIG_TINY_BOARD_RETERMINAL)
 struct Gt911 : vdev::I2cChip {
@@ -54,7 +59,7 @@ struct Gt911 : vdev::I2cChip {
     explicit Gt911(uint8_t a) : addr(a) { name = a == 0x14 ? "gt911" : "gt911@5d"; }
     // INT low at the reset edge selects 0x5D, high selects 0x14. The driver
     // asks for 0x14 first, so only that address answers here.
-    bool powered() override { return vdev::pin(PIN_TOUCH_EN) && vdev::pin(PIN_TOUCH_RST) && addr == 0x14; }
+    bool powered() override { return vdev::pin(PIN_TOUCH_EN) && vdev::pin(PIN_TOUCH_RST) && addr == 0x14 && touch_answers(); }
     uint8_t get(uint16_t r) {
         static const uint8_t id[4] = {'9', '1', '1', 0};
         if (r >= 0x8140 && r < 0x8144) return id[r - 0x8140];
@@ -83,7 +88,7 @@ struct Gt911 : vdev::I2cChip {
 #if defined(CONFIG_TINY_BOARD_FNK0104S)
 struct Ft6336 : Regs {
     Ft6336() { name = "ft6336"; }
-    bool powered() override { return vdev::pin(PIN_TOUCH_RST); }
+    bool powered() override { return vdev::pin(PIN_TOUCH_RST) && touch_answers(); }
     uint8_t get(uint8_t r) override {
         switch (r) {
             case 0x02: return vdev::take_fault("touch_garbage") ? 0xFF : g_finger.down ? 1 : 0;
@@ -108,7 +113,7 @@ struct Tca9554 : Regs {
 struct Cst820 : Regs {
     Cst820() { name = "cst820"; }
     // Rail and reset both hang off the expander.
-    bool powered() override { return g_tca.out(TCA_BIT_DSI_PWR_EN) && g_tca.out(TCA_BIT_TOUCH_RST); }
+    bool powered() override { return g_tca.out(TCA_BIT_DSI_PWR_EN) && g_tca.out(TCA_BIT_TOUCH_RST) && touch_answers(); }
     uint8_t get(uint8_t r) override {
         switch (r) {
             case 0x01: return 0;  // gesture engine: not modelled
@@ -266,8 +271,9 @@ struct Es8311 : Regs { Es8311() { name = "es8311"; } };
 }  // namespace
 
 namespace vdev {
-void touch(bool down, int x, int y) {
+void touch(bool down, int x, int y, bool cut) {
     g_finger = {down, x, y};
+    if (cut) g_silent = 4;
 #if !defined(CONFIG_TINY_BOARD_RETERMINAL)
     drive(PIN_TOUCH_INT, down ? 0 : 1);
 #endif

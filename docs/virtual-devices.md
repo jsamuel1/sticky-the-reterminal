@@ -16,7 +16,7 @@ Needs Linux with glibc 2.33 or later (Debian 12, Ubuntu 22.04, Amazon Linux
 2023), a C++20 compiler, CMake 3.18+ and Python 3.10+. No ESP-IDF. The build
 fails with an older glibc or with musl, because the memory report uses
 `mallinfo2`.
-With Node 20+ the suite also tests the browser page's script.
+With Node 22+ the suite also tests the browser page's script.
 
 ```sh
 tools/vdev/serve.py                  # http://127.0.0.1:8737/ — all three boards
@@ -40,6 +40,12 @@ device sound here** and **Use my microphone** are off until you turn them on.
 - PWR on the AMOLED-1.8 acts when you let go: a short press turns the page, one of
   a second or more puts the device to sleep. A press that was refused, or whose
   end never reached the server, does nothing.
+- A press is complete only when the mouse button, finger or key that began it comes
+  up. If the browser takes the pointer away, or you leave the window or switch board
+  first, the press is cut short: PWR does nothing, and a finger on the glass is no
+  tap or swipe. To the firmware that finger vanished on a dead touch bus, so the log
+  shows a few failed reads. AI, Up and Down are pins and can only go up again, so
+  the firmware takes a short press of those as a click however it ended.
 - An action works only on the boot you were looking at. If the device has
   restarted since, by itself or from another tab, the action is refused and the
   page says so. **Power cycle**, **Factory state** and **Paired state** always
@@ -52,6 +58,9 @@ device sound here** and **Use my microphone** are off until you turn them on.
   recorded is used after that, and only you can turn it on again. If the browser
   cannot use it after you gave permission, it is released at once and the page
   says why.
+- Turning **Play device sound here** off also silences what is already queued. So do
+  switching board and the restart buttons, though the sound then stays on for the
+  device that comes next. Nothing from before you turned it on is played.
 - The viewer keeps no recordings. A voice message goes to the in-memory backend,
   which drops it. The last 600 log lines and the last 20 requests, replies and
   events stay in memory until you stop the server. A device in a Python script
