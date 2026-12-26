@@ -32,9 +32,14 @@ disabling the uncommitted-source refusal fails the real-run case;
 gen_commit: the old `firmware/main`-only scope fails 4 checks;
 render: a 1 px reTerminal margin change fails all 36 reTerminal goldens).
 
-What is **not** tested here: anything that needs the panel, WiFi or the
-tiny.technology relay. That is verified on a real Sticky — `tools/monitor.sh`
-and the `status` / `screenshot` verbs are the tools for it.
+These tests take one module at a time. `tests/vdev/run.sh` runs the **whole
+firmware** on all three boards against simulated chips, a simulated relay and
+injected faults, then checks the benchmarks: see
+[docs/virtual-devices.md](../docs/virtual-devices.md).
+
+What neither can test: real panels, radio, sound, power and timing. That is
+verified on a real Sticky — `tools/monitor.sh` and the `status` / `screenshot`
+verbs are the tools for it.
 
 ## Adding one
 

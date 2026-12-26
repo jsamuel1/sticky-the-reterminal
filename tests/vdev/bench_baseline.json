@@ -1,0 +1,512 @@
+{
+ "schema": 1,
+ "provenance": "Host software-in-the-loop run. Not ESP32-S3 CPU, heap, PSRAM, bus or display timing.",
+ "host": {
+  "machine": "x86_64",
+  "system": "Linux",
+  "calibration_us": 4104.7
+ },
+ "boards": {
+  "reterminal": {
+   "render_text": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 2050.021,
+     "allocations": 24.83,
+     "allocated_bytes": 145666,
+     "peak_bytes": 388681,
+     "panel_bytes": 96021,
+     "task_switches": 524.3
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 1668.3
+    }
+   },
+   "render_list": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 2050.021,
+     "allocations": 80.83,
+     "allocated_bytes": 148942,
+     "peak_bytes": 392695,
+     "panel_bytes": 96021,
+     "task_switches": 524.2
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 1825.9
+    }
+   },
+   "render_chart": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 2050.021,
+     "allocations": 94.33,
+     "allocated_bytes": 149410,
+     "peak_bytes": 391974,
+     "panel_bytes": 96021,
+     "task_switches": 524.4
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 1581.9
+    }
+   },
+   "render_qr": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 2050.021,
+     "allocations": 33.33,
+     "allocated_bytes": 146104,
+     "peak_bytes": 387649,
+     "panel_bytes": 96021,
+     "task_switches": 524.4
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 2253.4
+    }
+   },
+   "render_chat": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 2050.021,
+     "allocations": 79.83,
+     "allocated_bytes": 147915,
+     "peak_bytes": 391181,
+     "panel_bytes": 96021,
+     "task_switches": 523.8
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 2338.6
+    }
+   },
+   "relay_scroll": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 5480.033,
+     "allocations": 133.0,
+     "allocated_bytes": 199620,
+     "peak_bytes": 439901,
+     "panel_bytes": 96037,
+     "task_switches": 1509.6
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 2404.9
+    }
+   },
+   "touch_to_ack": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 1110.0,
+     "allocations": 58.33,
+     "allocated_bytes": 194866,
+     "peak_bytes": 338977,
+     "panel_bytes": 192074,
+     "task_switches": 1974.8
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 3795.4
+    }
+   },
+   "relay_status": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 5080.006,
+     "allocations": 298.0,
+     "allocated_bytes": 33970,
+     "peak_bytes": 253613,
+     "panel_bytes": 0,
+     "task_switches": 1398.8
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 1098.4
+    }
+   },
+   "voice_2s_record_upload_ask": {
+    "iterations": 4,
+    "model": {
+     "virtual_latency_ms": 13540.31,
+     "allocations": 463.5,
+     "allocated_bytes": 1942657,
+     "peak_bytes": 508257,
+     "panel_bytes": 864382,
+     "task_switches": 3880.8
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 13500.7
+    }
+   },
+   "say_with_chime": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 7140.025,
+     "allocations": 88.0,
+     "allocated_bytes": 148072,
+     "peak_bytes": 387825,
+     "panel_bytes": 96021,
+     "task_switches": 1966.0
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 2594.2
+    }
+   },
+   "idle_60s": {
+    "iterations": 4,
+    "model": {
+     "virtual_latency_ms": 60000.0,
+     "allocations": 130.5,
+     "allocated_bytes": 6630,
+     "peak_bytes": 245516,
+     "panel_bytes": 0,
+     "task_switches": 16470.5
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 12539.6
+    }
+   }
+  },
+  "fnk0104s": {
+   "render_text": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 50.004,
+     "allocations": 19.0,
+     "allocated_bytes": 116543,
+     "peak_bytes": 369169,
+     "panel_bytes": 307200,
+     "task_switches": 27.7
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 303.5
+    }
+   },
+   "render_list": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 50.004,
+     "allocations": 75.0,
+     "allocated_bytes": 119819,
+     "peak_bytes": 373183,
+     "panel_bytes": 307200,
+     "task_switches": 27.7
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 442.5
+    }
+   },
+   "render_chart": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 50.004,
+     "allocations": 82.0,
+     "allocated_bytes": 119977,
+     "peak_bytes": 372462,
+     "panel_bytes": 307200,
+     "task_switches": 27.7
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 204.8
+    }
+   },
+   "render_qr": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 50.004,
+     "allocations": 22.17,
+     "allocated_bytes": 116735,
+     "peak_bytes": 369020,
+     "panel_bytes": 307200,
+     "task_switches": 27.8
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 761.5
+    }
+   },
+   "render_chat": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 50.004,
+     "allocations": 71.0,
+     "allocated_bytes": 118675,
+     "peak_bytes": 371669,
+     "panel_bytes": 307200,
+     "task_switches": 27.7
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 650.9
+    }
+   },
+   "relay_scroll": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 5080.008,
+     "allocations": 132.33,
+     "allocated_bytes": 122830,
+     "peak_bytes": 372389,
+     "panel_bytes": 286720,
+     "task_switches": 1306.0
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 1201.2
+    }
+   },
+   "touch_to_ack": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 240.0,
+     "allocations": 52.5,
+     "allocated_bytes": 2752,
+     "peak_bytes": 254959,
+     "panel_bytes": 56320,
+     "task_switches": 3514.0
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 2766.3
+    }
+   },
+   "relay_status": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 5080.009,
+     "allocations": 304.33,
+     "allocated_bytes": 34323,
+     "peak_bytes": 263077,
+     "panel_bytes": 0,
+     "task_switches": 1292.0
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 1050.2
+    }
+   },
+   "voice_2s_record_upload_ask": {
+    "iterations": 4,
+    "model": {
+     "virtual_latency_ms": 8265.0,
+     "allocations": 352.0,
+     "allocated_bytes": 1077596,
+     "peak_bytes": 495954,
+     "panel_bytes": 738560,
+     "task_switches": 7701.2
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 6660.7
+    }
+   },
+   "say_with_chime": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 5080.008,
+     "allocations": 88.33,
+     "allocated_bytes": 119280,
+     "peak_bytes": 368313,
+     "panel_bytes": 307200,
+     "task_switches": 3213.8
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 2576.4
+    }
+   },
+   "idle_60s": {
+    "iterations": 4,
+    "model": {
+     "virtual_latency_ms": 60000.0,
+     "allocations": 132.5,
+     "allocated_bytes": 6712,
+     "peak_bytes": 254889,
+     "panel_bytes": 0,
+     "task_switches": 15210.5
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 11558.5
+    }
+   }
+  },
+  "amoled18": {
+   "render_text": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 50.002,
+     "allocations": 19.0,
+     "allocated_bytes": 124991,
+     "peak_bytes": 397585,
+     "panel_bytes": 329728,
+     "task_switches": 27.3
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 320.2
+    }
+   },
+   "render_list": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 50.002,
+     "allocations": 75.0,
+     "allocated_bytes": 128267,
+     "peak_bytes": 401599,
+     "panel_bytes": 329728,
+     "task_switches": 27.3
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 476.5
+    }
+   },
+   "render_chart": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 50.002,
+     "allocations": 82.0,
+     "allocated_bytes": 128425,
+     "peak_bytes": 400878,
+     "panel_bytes": 329728,
+     "task_switches": 27.3
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 224.7
+    }
+   },
+   "render_qr": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 50.002,
+     "allocations": 22.17,
+     "allocated_bytes": 125183,
+     "peak_bytes": 397436,
+     "panel_bytes": 329728,
+     "task_switches": 27.5
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 1006.5
+    }
+   },
+   "render_chat": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 50.002,
+     "allocations": 71.0,
+     "allocated_bytes": 127123,
+     "peak_bytes": 400085,
+     "panel_bytes": 329728,
+     "task_switches": 27.3
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 691.3
+    }
+   },
+   "relay_scroll": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 5080.006,
+     "allocations": 132.33,
+     "allocated_bytes": 131278,
+     "peak_bytes": 400805,
+     "panel_bytes": 267045,
+     "task_switches": 1371.8
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 1256.5
+    }
+   },
+   "touch_to_ack": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 240.0,
+     "allocations": 52.5,
+     "allocated_bytes": 2752,
+     "peak_bytes": 274927,
+     "panel_bytes": 64768,
+     "task_switches": 3598.0
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 2810.9
+    }
+   },
+   "relay_status": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 5080.006,
+     "allocations": 306.33,
+     "allocated_bytes": 34582,
+     "peak_bytes": 283137,
+     "panel_bytes": 0,
+     "task_switches": 1359.8
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 1087.3
+    }
+   },
+   "voice_2s_record_upload_ask": {
+    "iterations": 4,
+    "model": {
+     "virtual_latency_ms": 8265.0,
+     "allocations": 352.0,
+     "allocated_bytes": 1128284,
+     "peak_bytes": 515922,
+     "panel_bytes": 581808,
+     "task_switches": 7801.0
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 6656.2
+    }
+   },
+   "say_with_chime": {
+    "iterations": 12,
+    "model": {
+     "virtual_latency_ms": 5080.006,
+     "allocations": 88.33,
+     "allocated_bytes": 127728,
+     "peak_bytes": 396729,
+     "panel_bytes": 329728,
+     "task_switches": 3280.6
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 2628.9
+    }
+   },
+   "idle_60s": {
+    "iterations": 4,
+    "model": {
+     "virtual_latency_ms": 60000.0,
+     "allocations": 132.5,
+     "allocated_bytes": 6712,
+     "peak_bytes": 274857,
+     "panel_bytes": 0,
+     "task_switches": 16010.5
+    },
+    "leak_bytes_per_iteration": 0.0,
+    "host": {
+     "cpu_us_min": 12421.2
+    }
+   }
+  }
+ }
+}

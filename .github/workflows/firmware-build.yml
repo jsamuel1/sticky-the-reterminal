@@ -76,6 +76,25 @@ jobs:
       - uses: actions/checkout@v4
       - run: tests/run.sh
 
+  # The shipped firmware on simulated boards (docs/virtual-devices.md). No
+  # secrets, no network, no bench device.
+  virtual-devices:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: scenarios + benchmark check
+        run: tests/vdev/run.sh
+        env:
+          VDEV_BENCH_OUT: ${{ github.workspace }}/bench-results.json
+      - name: scenarios under AddressSanitizer + UBSan
+        run: VDEV_ASAN=1 python3 -m unittest discover -s tests/vdev -p 'test_*.py'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vdev-benchmarks
+          path: bench-results.json
+          if-no-files-found: ignore
+
   # Which boards have a bench device, and is the token still good? Board names
   # only leave this job; the token and device ids stay in secrets.
   # main only, never a PR. workflow_dispatch on main counts: pushes to this
