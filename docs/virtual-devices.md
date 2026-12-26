@@ -52,11 +52,12 @@ device sound here** and **Use my microphone** are off until you turn them on.
   and another card is there by then, or the device has turned or been locked or
   unlocked, it is ignored and the log says so. If the same card was drawn again, a
   swipe still works and a tap does not, because the buttons may have moved.
-- A new card can be tapped once the firmware has finished drawing it. On the reTerminal
-  its picture is there up to two seconds earlier, while the panel is busy, and a tap on
-  that picture is ignored too. On a real board such a tap goes to the button the old card
-  had there. A script sees that as well: `d.touch()` passes on every touch, unless you
-  give it the `picture` it was made on.
+- A new card can be touched once the firmware has finished drawing it. On the reTerminal
+  its picture is there up to two seconds earlier, while the panel is busy, and a tap or
+  swipe that begins on that picture is ignored too, also when it is the same list being
+  scrolled. On a real board such a touch goes to the old card, and still does if the
+  drawing fails. A script sees that as well: `d.touch()` passes on every touch, unless
+  you give it the `picture` it was made on.
 - An action works only on the boot you were looking at. If the device has
   restarted since, by itself or from another tab, the action is refused and the
   page says so. **Power cycle**, **Factory state** and **Paired state** always

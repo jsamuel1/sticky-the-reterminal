@@ -150,24 +150,61 @@ class Input(Scenario):
 
     @each("reterminal")
     def test_the_flash_of_a_tap_is_not_drawn_on_the_next_card(self, d):
-        """The finger lifts while the panel is busy with a new card: the tap counts for
-        the old one, and leaves the new one alone."""
-        d.card(card("new", "new-action"))
+        """The panel is busy with a new card as the finger lifts, 100 ms in. The tap counts
+        for the old one if that is still there, then beeps for 60 ms, and its flash waits for
+        the panel. Wherever in this the new card is committed, it is left alone."""
+        new = card("new", "new-action")
+        d.card(new)
         d.run(500)
-        right = button_pixels(d, "new-action")
-        d.card(card("old", "old-action"))
-        r = d.region("old-action")
-        x, y = r["x"] + r["w"] // 2, r["y"] + r["h"] // 2
-        d.touch(True, x, y)
-        d.run(60)
-        d.console(json.dumps(card("new", "new-action")))
-        d.run(100)
-        d.touch(False, x, y)
-        d.run(8000)
-        self.assertIn("button_id=old-action", str(d.backend.events))
-        self.assertEqual(d.card_id, "new")
-        self.assertEqual(button_pixels(d, "new-action"), right)
-        self.assertEqual([m for m in d.logs() if "tap ack " in m and "skipped" not in m], [], "it flashed")
+        right, in_the_beep = button_pixels(d, "new-action"), 0
+        for busy in (40, 80, 100, 110, 120, 130, 140, 150, 160, 180, 220, 400, 1500):
+            with self.subTest(busy=busy):
+                d.set(epd_full_ms=busy, epd_partial_ms=busy, epd_gray_ms=busy)
+                d.card(card("old", "old-action"))
+                d.run(300)
+                r = d.region("old-action")
+                x, y = r["x"] + r["w"] // 2, r["y"] + r["h"] // 2
+                d.backend.events.clear()
+                n = len(d.logs())
+                d.touch(True, x, y)
+                d.run(60)
+                d.console(json.dumps(new))
+                d.run(100)
+                d.touch(False, x, y)
+                d.run(8000)
+                logs = d.logs()[n:]
+                at = {k: next((i for i, m in enumerate(logs) if k in m), -1) for k in ("card rendered", "tap on button", "tap ack")}
+                self.assertNotIn("new-action", str(d.backend.events))
+                if at["tap on button"] < 0:  # it was gone before the finger was
+                    self.assertLess(busy, 100)
+                    self.assertEqual((at["tap ack"], d.backend.events), (-1, []))
+                else:
+                    self.assertIn("button_id=old-action", str(d.backend.events))
+                    self.assertIn("skipped", logs[at["tap ack"]])
+                    in_the_beep += at["card rendered"] < at["tap on button"]
+                self.assertEqual((d.card_id, button_pixels(d, "new-action")), ("new", right))
+        self.assertGreater(in_the_beep, 0, "no card came during the beep")
+
+    @each()
+    def test_a_tapped_network_is_not_looked_up_in_the_next_scan(self, d):
+        """A row is known by its number: tapped while [Rescan] is still at work, it must
+        not join whatever that scan put there."""
+        home = {"ssid": d.SSID, "key": "not-a-secret", "rssi": -52}
+        shop, trap = ({"ssid": name, "open": True, "rssi": -60} for name in ("shop", "trap"))
+        d.wifi([home, shop])
+        for rescan, name in (True, "shop"), (False, "trap"):  # which is there from then on
+            with self.subTest(rescan=rescan):
+                d.invoke("page wifi")
+                d.run(5000)
+                row = next(r for r in d.state()["regions"] if r["label"].startswith(name))
+                n = len(d.logs())
+                if rescan:
+                    d.wifi([home, trap])
+                    d.tap_id("Rescan", settle=0)
+                d.tap(row["x"] + row["w"] // 2, row["y"] + row["h"] // 2, 12000)
+                said = [m for m in d.logs()[n:] if "wifi join" in m or "refused: another card" in m]
+                self.assertEqual(len(said), 1, d.logs()[n:])
+                self.assertIn('row "w:1" refused' if rescan else f'wifi join "{name}"', said[0])
 
     @each()
     def test_dead_touch_controller_leaves_the_rest_working(self, d):

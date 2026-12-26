@@ -75,9 +75,9 @@ int64_t g_heard = 0;       // when a read last got through to this model and bac
 // it as put down on what is there now, so it cannot tell. The picture it was made on
 // (vdev::picture) stays with it until the driver knows it is gone, and the press is
 // dropped once another card, rotation or lock state is there. The same card drawn
-// again may have moved its buttons: a swipe still works on it, a tap does not. Nor does
-// a tap on a picture that was still being drawn (vdev::shown): nobody can tell yet
-// whose buttons those are.
+// again may have moved its buttons: a swipe still works on it, a tap does not.
+// A press on a picture that was still being drawn (vdev::shown) never gets this far.
+// Its name is the card before it, and if the drawing fails that card is back.
 std::string g_seen;        // of the press on the glass; empty: it is what is there
 bool g_void = false;       // the rest of the last press is not for the glass
 Finger g_first, g_last;    // what the driver was told of this press
@@ -123,8 +123,8 @@ void touch_step() {
         }
         g_later.pop_front();
         const bool tap = std::max(std::abs(g_last.x - g_first.x), std::abs(g_last.y - g_first.y)) <= kTapPx;
-        if (!g_seen.empty() && (e.lands ? other_card(g_seen)
-                                        : !e.f.down && tap && (g_seen[0] == '~' || g_seen != vdev::picture()))) {
+        if (!g_seen.empty() && (e.lands ? g_seen[0] == '~' || other_card(g_seen)
+                                        : !e.f.down && tap && g_seen != vdev::picture())) {
             drop_press();
             continue;
         }

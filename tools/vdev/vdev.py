@@ -388,8 +388,8 @@ class Device:
     def touch(self, down: bool, x: int, y: int, picture: str | None = None):
         """`picture`: the `self.picture` a finger was put down on, if that was not just
         now. A press that reaches the driver late does nothing if another card is there
-        by then: a "touch_dropped" event says so. Nor does a tap on a picture that starts
-        with "~": the firmware was still drawing it, and its buttons were not there yet."""
+        by then: a "touch_dropped" event says so. Nor does one on a picture that starts
+        with "~": the firmware was still drawing it, and can still fail to."""
         self._cmd("touch", down=down, x=int(x), y=int(y), **({"picture": picture} if picture else {}))
 
     def touch_cut(self):

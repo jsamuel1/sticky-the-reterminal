@@ -92,7 +92,7 @@ void touch(bool down, int x, int y, bool cut, const std::string &seen);
 std::string picture();
 // The same for what the glass shows. "~" in front: these pixels are not that card's.
 // The firmware is still drawing another one, or gave up on it half-way, and until it
-// commits, the buttons under the finger are those of the card named here.
+// commits, a touch would act on the card named here: one made on these does nothing.
 std::string shown();
 void pmu_key(bool long_press);
 

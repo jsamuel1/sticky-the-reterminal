@@ -768,7 +768,8 @@ class Server(Scenario):
             y = d.info["height"] // 2 + 60
 
             def swipe(change=None, during=False) -> bool:
-                """Did it scroll? `during`: it begins once the new card shows, before its commit."""
+                """Did it scroll? `during`: it begins once the new card shows, before its commit,
+                and is not for anything: the firmware may still take that card back."""
                 d.card(LIST)
                 old = self.post(b)
                 if during:
@@ -791,8 +792,53 @@ class Server(Scenario):
                 self.assertTrue(swipe(again))
                 self.assertFalse(swipe({**LIST, "card_id": "new"}))
                 if b == "reterminal":
-                    self.assertTrue(swipe(again, during=True))
-                    self.assertFalse(swipe({**LIST, "card_id": "new"}, during=True))
+                    self.assertFalse(swipe(again, during=True))
+                    self.assertFalse(swipe({**again, "card_id": "new"}, during=True))
+                    self.assertTrue(swipe())
+
+    def test_a_gesture_on_a_card_that_failed_does_nothing_to_the_one_that_came_back(self):
+        """Made on what the panel shows of a new card, whenever the finger gets there; the
+        refresh then fails and the old card is back. On that, or before, each one works."""
+        new = json.dumps({**LIST, "card_id": "new", "title": "replacement"})
+        for b, fault in (("reterminal", ("epd_busy_stuck", 1)), *((b, ("lcd_stall", 1, 3)) for b in COLOUR)):
+            s = self.session(b, pair=True)
+            d = s.dev
+            w, h = d.info["width"], d.info["height"]
+            ways = {"scroll": (100, h // 2 + 65, 0, -120), "sideways": (w // 2 + 70, h // 2, -140, 0),
+                    "back": (10, h // 2, 140, 0), "home": (w // 2, h - 8, 0, -152)}
+            for way, (x, y, dx, dy) in ways.items():
+                for on, wait in (("old", 0), ("new", 0), ("new", 60), ("new", 12000)):
+                    with self.subTest(board=b, way=way, on=on, wait=wait):
+                        d.invoke("page home")  # so that back has somewhere to go
+                        d.card({**LIST, "card_id": "old"})
+                        s.advance(300)
+                        old = snap = self.post(b)
+                        if on == "new":
+                            d.fault(*fault)
+                            d.console(new)
+                            for _ in range(100):
+                                s.advance(10)
+                                snap = self.post(b)
+                                if snap["frame"] != old["frame"]:
+                                    break
+                            self.assertEqual(snap["picture"], "~" + old["picture"])
+                            s.advance(wait)
+
+                        def swipe(picture) -> bool:
+                            s.log = []
+                            self.post(b, self.at(0, op="touch", id=1, x=x, y=y, down=True, picture=picture),
+                                      *[self.at(40, op="touch", id=1, x=x + dx * i // 4, y=y + dy * i // 4, down=True, move=True) for i in range(1, 5)],
+                                      self.at(40, op="touch", id=1, x=x + dx, y=y + dy, down=False))
+                            s.advance(16000)
+                            self.assertEqual(s.held, {})
+                            return any("UI_TAP swipe" in e.get("text", "") for _, e in s.log)
+                        if on == "new":
+                            self.assertFalse(swipe(snap["picture"]))
+                            self.assertEqual(sum(e["event"] == "touch_dropped" for _, e in s.log), 1)
+                            snap = self.post(b)
+                            self.assertEqual(snap["picture"], old["picture"])  # nothing was committed
+                        self.assertTrue(swipe(snap["picture"]))
+                        self.assertNotEqual(self.post(b)["picture"], old["picture"])
 
     def test_a_button_the_board_lacks_is_an_error(self):
         for b, name in (("reterminal", "pwr"), ("fnk0104s", "pwr"), ("amoled18", "up")):

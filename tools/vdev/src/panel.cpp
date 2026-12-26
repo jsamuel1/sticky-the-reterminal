@@ -48,11 +48,20 @@ struct Changed {
 
 // A card is on the glass before it can be touched: the firmware publishes its buttons
 // when the refresh is over. From the first pixel until then the glass is between two
-// cards. It is not if a failed card was taken back and the old pixels are there again.
+// cards. It is not if a failed card was taken back and the old one is there again: the
+// e-ink firmware draws a card in black and white, but redraws it in four grays then.
 // The flash of a tapped button is part of the card that is there.
 std::vector<uint8_t> g_was;  // the glass when g_was_gen was the card on it
 int64_t g_was_gen = -1;
 bool g_between = false;
+bool same_card(const std::vector<uint8_t> &a, const std::vector<uint8_t> &b) {
+#if defined(CONFIG_TINY_BOARD_RETERMINAL)
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(),
+                      [](uint8_t x, uint8_t y) { return (x >= 0xAA) == (y >= 0xAA); });
+#else
+    return a == b;
+#endif
+}
 struct Paint {
     const bool card = strcmp(vdev::task_name(), "disp_ack") != 0;
     Paint() {
@@ -63,7 +72,7 @@ struct Paint {
         g_between = false;
     }
     ~Paint() {
-        if (card || g_between) g_between = vdev::glass().rgb != g_was;
+        if (card || g_between) g_between = !same_card(vdev::glass().rgb, g_was);
     }
 };
 }  // namespace

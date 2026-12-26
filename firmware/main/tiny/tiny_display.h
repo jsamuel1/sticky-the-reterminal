@@ -28,8 +28,9 @@ int tiny_display_gallery_count(void);
 // card on the glass full screen (card type "photo"), back() returns to the
 // card it was opened from (home when there is none). Both block on HTTPS +
 // a refresh: call from the touch action worker. open: INVALID_ARG when the
-// card on the glass has no photo n.
-esp_err_t tiny_display_photo_open(int index);
+// card on the glass has no photo n, INVALID_STATE when that card is not commit
+// `*gen` (nullptr = whichever is there): n was another photo on the card before.
+esp_err_t tiny_display_photo_open(int index, const uint32_t *gen);
 esp_err_t tiny_display_photo_back(void);
 // Screenshot support: copy of the LAST RENDERED framebuffer, one byte per
 // pixel, rows panel-native (800x480 e-ink, 320x480 FNK0104S). Each byte is a
@@ -60,10 +61,11 @@ int tiny_display_button_regions(tiny_button_region_t *out, int max);
 esp_err_t tiny_display_flash_button(int index);
 
 // Queue the ack above onto the display's own worker task and return at once.
-// It is skipped if another commit gets to the panel first.
+// `gen`: the commit the button was found on. Take it with the button, not here:
+// the caller beeps in between. The ack is skipped once another commit is there.
 // This is what the touch path calls. A tap the panel does not answer reads as
 // a dead device, so the ack must never be gated on the network round-trip.
-esp_err_t tiny_display_ack_button(int index);
+esp_err_t tiny_display_ack_button(int index, uint32_t gen);
 
 // Card the panel is showing right now ("" when none) — for ui_tap events.
 const char *tiny_display_current_card_id(void);

@@ -1004,10 +1004,10 @@ static void ack_task(void *) {
     }
 }
 
-extern "C" esp_err_t tiny_display_ack_button(int index) {
+extern "C" esp_err_t tiny_display_ack_button(int index, uint32_t gen) {
     if (!s_ack_q) return ESP_ERR_INVALID_STATE;
     if (!tiny_admit::work_enter()) return ESP_ERR_INVALID_STATE;
-    const AckReq req = {index, tiny_display_card_gen()};
+    const AckReq req = {index, gen};
     // Depth-2 queue, no wait: a human cannot outrun the panel, and dropping a
     // redundant ack is better than blocking the sampler.
     if (xQueueSend(s_ack_q, &req, 0) == pdTRUE) return ESP_OK;
@@ -3001,11 +3001,13 @@ static esp_err_t render_photo_card(cJSON *root, uint32_t render_epoch) {
     return err;
 }
 
-extern "C" esp_err_t tiny_display_photo_open(int index) {
+extern "C" esp_err_t tiny_display_photo_open(int index, const uint32_t *gen) {
     char url[kPhotoUrlCap] = "";
     regions_lock();
+    const bool other = gen && *gen != s_card_gen;
     if (index >= 0 && index < s_photo_n) strlcpy(url, s_photo_urls[index], sizeof url);
     regions_unlock();
+    if (other) return ESP_ERR_INVALID_STATE;
     if (!url[0]) return ESP_ERR_INVALID_ARG;
     // Remember where the photo was opened from, before the viewer replaces
     // the replay cache. Only a drawn card is a place to come back to. The

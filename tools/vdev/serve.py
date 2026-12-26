@@ -76,10 +76,9 @@ class Session:
 
     A page acts on what it sees, so each action names the boot it was made for,
     and does nothing to a later one. A finger names the picture it was put down on
-    too, and does nothing if another card is there when it arrives; nor does a tap on
-    a picture the firmware had not finished drawing. Every press, and
-    the permission to use the host microphone, ends with the boot it was given to,
-    whatever ended that.
+    too, and does nothing if another card is there when it arrives, or if the firmware
+    had not finished drawing that picture. Every press, and the permission to use the
+    host microphone, ends with the boot it was given to, whatever ended that.
     """
 
     def __init__(self, board: str, fresh: bool, backend=lambda: Backend(keep=KEEP)):
