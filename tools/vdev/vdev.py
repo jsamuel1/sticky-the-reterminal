@@ -172,6 +172,7 @@ class Device:
         self.reset_count = 0                  # `resets` may be trimmed by its reader
         self.asleep: dict | None = None
         self.info: dict = {}
+        self.picture = ""                     # what the last frame() showed, for touch()
         self.t_us = 0
         self.on_event = None
         self.proc: subprocess.Popen | None = None
@@ -384,8 +385,11 @@ class Device:
     def release(self, button: str):
         self._cmd("gpio", pin=self.info["buttons"][button], level=1)
 
-    def touch(self, down: bool, x: int, y: int):
-        self._cmd("touch", down=down, x=int(x), y=int(y))
+    def touch(self, down: bool, x: int, y: int, picture: str | None = None):
+        """`picture`: the `self.picture` a finger was put down on, if that was not just
+        now. A press that reaches the driver late does nothing if another card is there
+        by then: a "touch_dropped" event says so."""
+        self._cmd("touch", down=down, x=int(x), y=int(y), **({"picture": picture} if picture else {}))
 
     def touch_cut(self):
         """Take the finger away without lifting it. The controller leaves the next four
@@ -523,6 +527,7 @@ class Device:
         """(w, h, rgb, fnv1a) of the lit glass, the "panel" RAM or the "canvas"."""
         path = self.state_dir / "frame.rgb"
         r = self._cmd("frame", path=str(path), source=source)
+        self.picture = r["picture"]
         return r["w"], r["h"], path.read_bytes(), r["fnv1a"]
 
     def frame_hash(self) -> str:

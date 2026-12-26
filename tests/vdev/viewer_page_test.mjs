@@ -35,6 +35,28 @@ test("a held poll keeps both edges, their order and their times", async () => {
   assert.deepEqual(ops.map(o => [o.down, o.at - ops[0].at]), [[true, 0], [true, 30], [false, 80], [true, 280], [false, 360]]);
 });
 
+test("a finger names the picture it was put down on, not one that has only arrived", async () => {
+  const p = open();
+  await p.answer({ frame: "one", picture: "1/0/open/a" });
+  const touched = [];
+  const answered = async (frame, picture) => {
+    while (p.requests.length) touched.push(...(await p.answer({ frame, picture })).ops.filter(o => o.down).map(o => o.picture));
+  };
+  const touch = () => { p.finger("down", 10, 20); p.finger("up", 10, 20); };
+  touch();
+  await answered("one", "1/0/open/a");
+  p.slow = true;
+  await p.poll({ frame: "two", picture: "2/0/open/b" });
+  touch();                           // the second picture has come, but is not drawn yet
+  await answered("two", "3/0/open/b");
+  p.images.at(-1).onload();
+  touch();
+  await answered("two", "4/0/open/b");
+  touch();                           // drawn again, and it looks the same
+  await answered("two", "4/0/open/b");
+  assert.deepEqual(touched, ["1/0/open/a", "1/0/open/a", "3/0/open/b", "4/0/open/b"]);
+});
+
 test("a gesture ends on the board it began on", async () => {
   const p = open();
   await p.answer();

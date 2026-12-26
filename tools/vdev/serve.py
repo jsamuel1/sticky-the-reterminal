@@ -75,8 +75,10 @@ class Session:
     can only go up again: the firmware sees them released, however that came about.
 
     A page acts on what it sees, so each action names the boot it was made for,
-    and does nothing to a later one. Every press, and the permission to use the
-    host microphone, ends with the boot it was given to, whatever ended that.
+    and does nothing to a later one. A finger names the picture it was put down on
+    too, and does nothing if another card is there when it arrives. Every press, and
+    the permission to use the host microphone, ends with the boot it was given to,
+    whatever ended that.
     """
 
     def __init__(self, board: str, fresh: bool, backend=lambda: Backend(keep=KEEP)):
@@ -331,7 +333,7 @@ class Session:
 
     def press(self, name: str, on: bool, c: dict):
         if name == "touch":
-            self.dev.touch(on, c["x"], c["y"])
+            self.dev.touch(on, c["x"], c["y"], c.get("picture"))
         elif name == "mic":
             self.dev.mic_host(on)
         elif name not in self.dev.info["buttons"]:
@@ -364,7 +366,7 @@ class Session:
     def look(self, out: dict, d: Device, frame: str):
         out["state"] = d.state(wait=False)  # None while a render is under way
         w, h, rgb, tag = d.frame()
-        out["frame"] = tag
+        out["frame"], out["picture"] = tag, d.picture
         if tag != frame:
             out["png"] = base64.b64encode(png(w, h, rgb)).decode()
         out["telemetry"] = d.telemetry()

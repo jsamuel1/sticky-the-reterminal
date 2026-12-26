@@ -92,10 +92,11 @@ let since = 0, busy = false, view = 0;
 
 // Input is only for the device whose controls and picture are on screen. `live`
 // is that one boot of one board, null until it has answered. `frame` is the tag
-// of the picture on the glass, "" until this boot has one there.
+// of the picture on the glass, "" until this boot has one there. `picture` says which
+// card that is: a finger carries it, so that it cannot press what came after.
 // `seen` is the boot the newest answer was about, "" until there is one: every
 // action carries it, and serve.py refuses one made for a boot that has ended.
-let seen = "", live = null, frame = "", painting = null, painted = 0, shots = 0;
+let seen = "", live = null, frame = "", picture = "", painting = null, painted = 0, shots = 0;
 function setLive(device) {
   live = device;
   painting = null;
@@ -251,17 +252,18 @@ let finger = null;  // { pointer, to, x, y }: one finger, as the panels have it
 // about the one on the glass, so it sends again whatever did not get there.
 function paint(d) {
   if (!d.png) {
-    if (frame === d.frame) { painted = ++shots; painting = null; }  // nothing older may follow
+    if (frame === d.frame) { painted = ++shots; painting = null; picture = d.picture; }  // nothing older may follow
     return;
   }
-  if (painting?.tag === d.frame) return;
-  const i = new Image(), mine = live, n = ++shots, job = painting = { tag: d.frame };
+  if (painting?.tag === d.frame) { painting.picture = d.picture; return; }
+  const i = new Image(), mine = live, n = ++shots, job = painting = { tag: d.frame, picture: d.picture };
   i.onload = () => {
     if (painting === job) painting = null;
     if (live !== mine || n < painted) return;
     painted = n;
     glass.getContext("2d").drawImage(i, 0, 0);
     frame = job.tag;
+    picture = job.picture;
   };
   i.onerror = () => { if (painting === job) painting = null; };
   i.src = "data:image/png;base64," + d.png;
@@ -282,7 +284,7 @@ glass.onpointerdown = e => {
     held.delete("touch");
     send({ op: "touch", id, down: false, cut, x, y }, to);
   } });
-  send({ op: "touch", id, down: true, x: finger.x, y: finger.y }, to);
+  send({ op: "touch", id, down: true, picture, x: finger.x, y: finger.y }, to);
 };
 glass.onpointermove = e => {
   if (finger?.pointer !== e.pointerId) return;
@@ -419,6 +421,7 @@ const LOG_LINES = 600;
 function line(e) {
   if (e.event === "log") return `${(e.t_us / 1e6).toFixed(2)} ${e.level} ${e.tag}: ${e.msg}\n`;
   if (e.event === "led") return `status light rgb(${e.r}, ${e.g}, ${e.b})\n`;
+  if (e.event === "touch_dropped") return "-- touch ignored: the card changed before it got there\n";
   if (e.event === "boot") return `-- boot (${e.reset})\n`;
   if (e.event === "reset") return `-- ${e.reason} ${JSON.stringify(e.detail || {})}\n`;
   return "";

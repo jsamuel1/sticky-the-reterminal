@@ -48,6 +48,10 @@ device sound here** and **Use my microphone** are off until you turn them on.
   last one waits for that, up to 0.2 s after a cut, and then stays down for as long as
   you held it. AI, Up and Down are pins and can only go up again, so
   the firmware takes a short press of those as a click however it ended.
+- A touch works only on the card you were looking at. If it reaches the firmware late
+  and another card is there by then, or the device has turned or been locked or
+  unlocked, it is ignored and the log says so. If the same card was drawn again, a
+  swipe still works and a tap does not, because the buttons may have moved.
 - An action works only on the boot you were looking at. If the device has
   restarted since, by itself or from another tab, the action is refused and the
   page says so. **Power cycle**, **Factory state** and **Paired state** always

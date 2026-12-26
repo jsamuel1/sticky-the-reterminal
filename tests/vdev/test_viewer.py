@@ -556,6 +556,138 @@ class Server(Scenario):
                     self.assertNotEqual(shown[-1], before)
                 self.assertEqual(*shown)
 
+    def test_a_touch_that_comes_late_does_nothing_to_another_card(self):
+        """The driver sees a waiting finger as put down on what is there by then."""
+        def card(name, button, title="t"):
+            return json.dumps({"type": "text", "card_id": name, "title": title, "body": "b", "buttons": [{"id": button, "label": button}]})
+        rows = {**LIST, "card_id": "new"}
+        for b in BOARDS:
+            s = self.session(b, pair=True)
+            d = s.dev
+            d.set(epd_full_ms=0, epd_partial_ms=0, epd_gray_ms=0)  # or a card takes longer than the wait
+
+            def gesture(first, gap, ops, change=None, after=0.0) -> tuple[list[str], int]:
+                """`ops`: (ms, down, dy) of a second finger, `gap` after the first; `change`
+                goes to the console `after` it landed. Returns the taps, and the drops."""
+                r = d.region("old-action")
+                x, y = r["x"] + r["w"] // 2, r["y"] + r["h"] // 2
+                s.log = []
+                if first:
+                    d.touch(True, x, y)
+                    d.run(90)
+                    d.touch_cut() if first == "cut" else d.touch(False, x, y)
+                    d.run(gap)
+                now = 0.0
+                for at, step in sorted([(at, (down, y + dy)) for at, down, dy in ops] + ([(after, None)] if change else []), key=lambda o: o[0]):
+                    d.run(at - now)
+                    now = at
+                    d.touch(step[0], x, step[1]) if step else d.console(change)
+                d.run(1500)
+                taps = [e["msg"].split('"')[1] for _, e in s.log if e.get("msg", "").startswith("tap on button")]
+                return taps, sum(e["event"] == "touch_dropped" for _, e in s.log)
+
+            tap = [(0, True, 0), (90, False, 0)]
+            wobble = [(0, True, 0), (30, True, -6), (90, False, -6)]
+            for name, first, gap, ops, heard in (("tap", "cut", 40, tap, ["old-action"]), ("at once", "cut", 0, tap, ["old-action"]),
+                                                 ("not quite still", "cut", 40, wobble, ["old-action"]),
+                                                 ("after a tap", "lift", 3, tap, ["old-action"] * 2)):
+                with self.subTest("the card stays", board=b, name=name):
+                    d.card(json.loads(card("old", "old-action")))
+                    self.assertEqual(gesture(first, gap, ops), (heard, 0))
+                for change in (card("new", "new-action"), card("old", "new-action")):
+                    dropped = 0
+                    for after in range(0, 240, 20):
+                        with self.subTest("the card changes", board=b, name=name, change=change, after=after):
+                            d.card(json.loads(card("old", "old-action")))
+                            taps, n = gesture(first, gap, ops, change, after)
+                            self.assertNotIn("new-action", taps)
+                            self.assertEqual(taps, heard[:len(taps)])
+                            dropped += n
+                            d.run(300)
+                            r = d.region("new-action")  # and the next one works
+                            s.log = []
+                            d.tap(r["x"] + r["w"] // 2, r["y"] + r["h"] // 2, 1500)
+                            self.assertTrue([e for _, e in s.log if e.get("msg", "").startswith('tap on button 0 "new-action"')])
+                    self.assertGreater(dropped, 0)
+
+            up = [(0, True, 0), *[(40 * i, True, -30 * i) for i in range(1, 5)], (200, False, -120)]
+            for after in range(0, 200, 40):
+                with self.subTest("swipe", board=b, after=after):
+                    d.card(json.loads(card("old", "old-action")))
+                    _, dropped = gesture("cut", 40, up, json.dumps(rows), after)
+                    self.assertEqual((d.card_id, dropped), ("new", 1))
+                    self.assertFalse([e for _, e in s.log if e.get("text", "").startswith("UI_TAP swipe")])
+                d.swipe(100, d.info["height"] // 2 + 60, 100, d.info["height"] // 2 - 60, settle=1500)
+                self.assertTrue([e for _, e in s.log if e.get("text", "").startswith("UI_TAP swipe")])
+
+            with self.subTest("a swipe made while it was locked", board=b):
+                d.card(LIST)
+                d.invoke("lock")
+                was = d.frame() and d.picture
+                d.invoke("unlock")
+                self.assertEqual(d.card_id, LIST["card_id"])  # the same card, drawn again
+                for picture, scrolls in ((was, False), (None, True)):
+                    s.log = []
+                    y = d.info["height"] // 2 + 60
+                    d.touch(True, 100, y, picture)
+                    for k in range(1, 5):
+                        d.run(35)
+                        d.touch(True, 100, y - 30 * k)
+                    d.run(35)
+                    d.touch(False, 100, y - 120)
+                    d.run(1500)
+                    self.assertEqual(any(e.get("text", "").startswith("UI_TAP swipe") for _, e in s.log), scrolls)
+
+    def test_two_swipes_after_a_touch_that_was_cut_both_scroll(self):
+        """The first draws the list again, while the second is waiting."""
+        for b in BOARDS:
+            shown = []
+            for cut_first in (False, True):
+                with self.subTest(board=b, cut=cut_first):
+                    d = self.device(b)
+                    d.set(epd_full_ms=0, epd_partial_ms=0, epd_gray_ms=0)
+                    d.card(LIST)
+                    y = d.info["height"] // 2
+                    if cut_first:
+                        d.touch(True, 100, y)
+                        d.run(90)
+                        d.touch_cut()
+                        d.run(5)
+                    for _ in range(2):
+                        for i in range(5):
+                            d.touch(True, 100, y + 60 - 30 * i)
+                            d.run(35)
+                        d.touch(False, 100, y - 60)
+                        d.run(60)
+                    d.run(3000)
+                    shown.append(d.frame_hash())
+                    self.assertEqual(d.of("touch_dropped"), [])
+            self.assertEqual(*shown)
+
+    def test_a_touch_is_for_the_picture_the_page_showed(self):
+        """The page asks for a picture now and then, and its touch can be late."""
+        def card(name, button):
+            return {"type": "text", "card_id": name, "title": "t", "body": "b", "buttons": [{"id": button, "label": button}]}
+        for b in BOARDS:
+            s = self.session(b, pair=True)
+            s.dev.card(card("old", "old-action"))
+            r = s.dev.region("old-action")
+            xy = {"op": "touch", "x": r["x"] + r["w"] // 2, "y": r["y"] + r["h"] // 2}
+            for replaced, name in ((None, "old"), ("new", "new"), ("old", "old")):
+                with self.subTest(board=b, replaced=replaced):
+                    s.dev.card(card("old", "old-action"))
+                    picture = self.post(b)["picture"]
+                    if replaced:
+                        s.dev.card(card(replaced, "new-action"))
+                    s.log = []
+                    self.post(b, self.at(0, id=1, down=True, picture=picture, **xy), self.at(80, id=1, down=False, **xy))
+                    s.advance(3000)
+                    taps = [e["msg"].split('"')[1] for _, e in s.log if e.get("msg", "").startswith("tap on button")]
+                    self.assertEqual((taps, s.dev.card_id, s.held), ([] if replaced else ["old-action"], name, {}))
+                    self.assertEqual(sum(e["event"] == "touch_dropped" for _, e in s.log), bool(replaced))
+            with self.subTest("nonsense", board=b):
+                self.assertIn("not a picture", self.post(b, self.at(0, id=2, down=True, picture="x", **xy))["error"])
+
     def test_a_button_the_board_lacks_is_an_error(self):
         for b, name in (("reterminal", "pwr"), ("fnk0104s", "pwr"), ("amoled18", "up")):
             with self.subTest(board=b):

@@ -7,7 +7,11 @@
 #include <deque>
 
 #include "cJSON.h"
+#include "canvas.h"
 #include "pin_config.h"
+#include "sticky_display.h"
+#include "tiny/tiny_display.h"
+#include "tiny/tiny_lock.h"
 #include "vdev.h"
 
 using vdev::input;
@@ -50,7 +54,8 @@ struct Regs : vdev::I2cChip {
 // the driver is done with the one before waits. It keeps its length, and the pause
 // before it: the reTerminal's driver does not look while it beeps for a tap.
 struct Finger { bool down = false; int x = 0, y = 0; };
-struct Edge { int64_t at; bool lands; Finger f; };
+struct Edge { int64_t at; bool lands; Finger f; std::string seen; };
+bool g_pressed = false;    // what the person's finger does, shown yet or not
 Finger g_finger;           // on the glass now
 bool g_told = false;       // the driver's last good read showed a finger
 std::deque<Edge> g_later;  // still to come, in order
@@ -66,25 +71,61 @@ int g_silent = 0;
 constexpr int64_t kDeadUs = 200000;
 int64_t g_heard = 0;       // when a read last got through to this model and back
 
+// A finger that comes late was meant for what the person saw then. The driver takes
+// it as put down on what is there now, so it cannot tell. The picture it was made on
+// (vdev::picture) stays with it until the driver knows it is gone, and the press is
+// dropped once another card, rotation or lock state is there. The same card drawn
+// again may have moved its buttons: a swipe still works on it, a tap does not.
+std::string g_seen;        // of the press on the glass; empty: it is not late
+bool g_void = false;       // the rest of the last press is not for the glass
+Finger g_first, g_last;    // what the driver was told of this press
+constexpr int kTapPx = 40;  // more than the firmware lets a tap move
+
+bool other_card(const std::string &seen) {
+    const std::string now = vdev::picture();
+    return seen.back() == '/' ? seen != now  // it has no name to know it by
+                              : seen.substr(seen.find('/')) != now.substr(now.find('/'));
+}
+void show(const Finger &f) {
+    if (g_finger.down && !f.down) g_lifted = vdev::now_us();
+    g_finger = f;
+#if !defined(CONFIG_TINY_BOARD_RETERMINAL)
+    vdev::drive(PIN_TOUCH_INT, f.down ? 0 : 1);
+#endif
+}
+void drop_press() {
+    show({});
+    if (g_told) g_silent = 4;
+    g_void = true;
+    g_seen.clear();
+    g_late = 0;
+    vdev::emit(vdev::event("touch_dropped"));
+}
+
 void touch_step() {
+    if (!g_seen.empty() && (g_finger.down || g_told) && other_card(g_seen)) drop_press();
     const bool dead = vdev::now_us() - g_heard > kDeadUs;
     if (dead) { g_told = false; g_silent = 0; g_late = 0; }
     while (!g_later.empty()) {
-        const Edge &e = g_later.front();
+        const Edge e = g_later.front();
+        if (!e.lands && g_void) { g_later.pop_front(); continue; }
         const int64_t waited = vdev::now_us() - e.at;
         if (e.lands) {
             const int64_t pause = std::clamp<int64_t>(g_lifted + kPauseUs - e.at, 0, g_late);
             if (g_told || waited < pause) return;
             g_late = dead ? 0 : waited;
+            g_void = false;
+            g_seen = waited || e.seen != vdev::picture() ? e.seen : "";
         } else if (waited < g_late || (g_late && !e.f.down && !g_told)) {
             return;  // a press that was made to wait is not missed for it
         }
-        if (g_finger.down && !e.f.down) g_lifted = vdev::now_us();
-        g_finger = e.f;
         g_later.pop_front();
-#if !defined(CONFIG_TINY_BOARD_RETERMINAL)
-        vdev::drive(PIN_TOUCH_INT, g_finger.down ? 0 : 1);
-#endif
+        const bool tap = std::max(std::abs(g_last.x - g_first.x), std::abs(g_last.y - g_first.y)) <= kTapPx;
+        if (!g_seen.empty() && (e.lands ? other_card(g_seen) : !e.f.down && tap && g_seen != vdev::picture())) {
+            drop_press();
+            continue;
+        }
+        show(e.f);
     }
 }
 bool touch_answers() {
@@ -96,6 +137,8 @@ bool touch_answers() {
 }
 bool tell_driver() {
     g_heard = vdev::now_us();
+    if (g_finger.down) g_last = g_finger;
+    if (g_finger.down && !g_told) g_first = g_finger;
     return g_told = g_finger.down;
 }
 
@@ -316,8 +359,14 @@ struct Es8311 : Regs { Es8311() { name = "es8311"; } };
 }  // namespace
 
 namespace vdev {
-void touch(bool down, int x, int y, bool cut) {
-    const bool was_down = g_later.empty() ? g_finger.down : g_later.back().f.down;
+std::string picture() {
+    const Canvas *c = sticky_display_canvas();
+    return std::to_string(tiny_display_card_gen()) + "/" + std::to_string(c ? (int)c->rotation() : 0) +
+           (tiny_lock_is_locked() ? "/locked/" : "/open/") + tiny_display_current_card_id();
+}
+void touch(bool down, int x, int y, bool cut, const std::string &seen) {
+    const bool was_down = g_pressed;
+    g_pressed = down;
     if (cut) {
         if (!was_down) return;
         while (!g_later.empty()) {  // of this press only: an earlier one is behind its landing
@@ -326,8 +375,10 @@ void touch(bool down, int x, int y, bool cut) {
             if (landing) return;  // it never got to the glass
         }
         if (g_told) g_silent = 4;
+        g_seen.clear();
     }
-    g_later.push_back({now_us(), down && !was_down, {down, x, y}});
+    const bool lands = down && !was_down;
+    g_later.push_back({now_us(), lands, {down, x, y}, !lands ? "" : seen.empty() ? picture() : seen});
     if (cut) g_late = 0;
     touch_step();
 }

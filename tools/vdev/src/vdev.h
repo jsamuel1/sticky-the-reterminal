@@ -85,7 +85,11 @@ void i2c_stats(cJSON *obj);
 void board_chips();                            // boards.cpp: attach this board's parts
 // Glass coordinates. `cut`: the finger is gone without having been lifted. One that
 // lands while the driver is not done with the last waits for that (chips.cpp).
-void touch(bool down, int x, int y, bool cut);
+// `seen`: the picture() a landing finger was aimed at, empty for the one there now.
+// A press that reaches the driver late, on another card, is dropped ("touch_dropped").
+void touch(bool down, int x, int y, bool cut, const std::string &seen);
+// What a touch is aimed at: "<commit>/<rotation>/<lock>/<card id>".
+std::string picture();
 void pmu_key(bool long_press);
 
 int pin(int gpio);                             // level the outside world sees

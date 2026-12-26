@@ -9,6 +9,8 @@
 #include <malloc.h>
 #include <unistd.h>
 
+#include <algorithm>
+
 #include <sys/resource.h>
 
 #include "cJSON.h"
@@ -244,7 +246,9 @@ std::string handle(const std::string &cmd, const cJSON *c, cJSON *r) {
         if (!tiny_board_caps()->touch) return "this board has no touch";
         const int x = (int)jnum(c, "x", 0), y = (int)jnum(c, "y", 0);
         if (x < 0 || y < 0 || x >= vdev::glass().w || y >= vdev::glass().h) return "touch off the glass";
-        vdev::touch(jbool(c, "down", false), x, y, jbool(c, "cut", false));
+        const std::string seen = jstr(c, "picture");
+        if (!seen.empty() && std::count(seen.begin(), seen.end(), '/') < 3) return "not a picture: " + seen;
+        vdev::touch(jbool(c, "down", false), x, y, jbool(c, "cut", false), seen);
     } else if (cmd == "pmu_key") {
 #if defined(HAL_PMU_AXP2101)
         vdev::pmu_key(jbool(c, "long", false));
@@ -268,6 +272,7 @@ std::string handle(const std::string &cmd, const cJSON *c, cJSON *r) {
         cJSON_AddNumberToObject(r, "w", vdev::glass().w);
         cJSON_AddNumberToObject(r, "h", vdev::glass().h);
         cJSON_AddStringToObject(r, "fnv1a", hex);
+        cJSON_AddStringToObject(r, "picture", vdev::picture().c_str());
         if (const std::string p = jstr(c, "path"); !p.empty()) {
             if (!write_file(p, px.data(), px.size())) return "cannot write " + p;
         }
