@@ -6,6 +6,7 @@
 // else. The firmware's own stdout goes out as "console" events, so the
 // protocol stream stays clean.
 #include <fcntl.h>
+#include <malloc.h>
 #include <unistd.h>
 
 #include <sys/resource.h>
@@ -113,6 +114,9 @@ cJSON *telemetry() {
     rusage ru;
     getrusage(RUSAGE_SELF, &ru);
     cJSON_AddNumberToObject(o, "host_rss_peak_kb", (double)ru.ru_maxrss);
+    // Harness and firmware together: host_heap below leaves the harness out.
+    const struct mallinfo2 all = mallinfo2();
+    cJSON_AddNumberToObject(o, "host_process_heap_bytes", (double)(all.uordblks + all.hblkhd));
     const vdev::MemStats m = vdev::mem_stats();
     cJSON *h = cJSON_AddObjectToObject(o, "host_heap");
     cJSON_AddNumberToObject(h, "live_bytes", (double)m.live);

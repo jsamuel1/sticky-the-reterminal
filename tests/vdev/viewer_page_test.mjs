@@ -10,18 +10,22 @@ const script = html.match(/<script>([^]*)<\/script>/)[1];
 const settle = async () => { for (let i = 0; i < 20; ++i) await new Promise(setImmediate); };
 
 class Element {
-  constructor(id = "") { this.id = id; this.attributes = {}; this.children = []; this.textContent = ""; this.width = 320; this.height = 480; }
+  constructor(id = "") { this.id = id; this.attributes = {}; this.children = []; this.childNodes = []; this.textContent = ""; this.width = 320; this.height = 480; }
+  get firstChild() { return this.childNodes[0]; }
   setAttribute(k, v) { this.attributes[k] = String(v); }
   getAttribute(k) { return this.attributes[k]; }
-  append(...c) { this.children.push(...c.filter(x => x instanceof Element)); }
+  append(...c) {
+    this.children.push(...c.filter(x => x instanceof Element));
+    this.childNodes.push(...c.map(data => ({ data, remove: () => this.childNodes.shift() })));
+  }
   replaceChildren(...c) { this.children = c; }
   setPointerCapture() {}
-  getContext() { return { drawImage() {} }; }
+  getContext() { return { drawImage: i => { this.shows = i.src.split(",").at(-1); } }; }
   getBoundingClientRect() { return { left: 0, top: 0, width: this.width, height: this.height }; }
 }
 
 function open() {
-  const elements = {}, requests = [], sources = [], permissions = [];
+  const elements = {}, requests = [], sources = [], permissions = [], images = [];
   let now = 1000;
   const get = id => elements[id] ??= new Element(id);
   class AudioContext {
@@ -34,25 +38,34 @@ function open() {
     document: { getElementById: get, createElement: () => new Element() },
     location: { hash: "" }, performance: { timeOrigin: 0, now: () => now },
     navigator: { mediaDevices: { getUserMedia: () => new Promise((yes, no) => permissions.push({ yes, no })) } },
-    fetch: (_, o) => new Promise(answer => requests.push({ body: JSON.parse(o.body), answer: d => answer({ ok: true, json: async () => d }) })),
-    AudioContext, Image: class {}, Option: class extends Element {}, addEventListener: (k, f) => { world["on" + k] = f; },
+    fetch: (_, o) => new Promise((answer, fail) => requests.push({ fail, body: JSON.parse(o.body), answer: d => answer({ ok: true, json: async () => d }) })),
+    AudioContext, Image: class { constructor() { images.push(this); } set src(s) { this.data = s; if (!p.slow) setImmediate(() => this.onload()); } get src() { return this.data; } }, Option: class extends Element {}, addEventListener: (k, f) => { world["on" + k] = f; },
     setInterval: () => 0, setTimeout: f => { setImmediate(f); }, btoa, atob, console,
   };
-  vm.runInNewContext(script, world);
   const boots = { reterminal: 1, fnk0104s: 1, amoled18: 1 };
   const p = {
-    get, requests, sources, permissions, boots, world,
+    get, requests, sources, permissions, images, boots, world, slow: false,
     pass: ms => { now += ms; },
     /** Answer the request in flight as its board would, and return its body. */
     async answer(extra = {}) {
       const r = requests.shift();
       const eink = r.body.board === "reterminal";
-      r.answer({ seq: 9, events: [], error: "", boot: boots[r.body.board], mic_on: false, fixture: 440, link: true,
+      const frame = extra.frame ?? "home of " + r.body.board;
+      r.answer({ seq: 9, events: [], error: "", frame, ...(r.body.view && r.body.frame !== frame ? { png: frame } : {}), boot: boots[r.body.board], mic_on: false, fixture: 440, link: true,
         info: { board: r.body.board, name: r.body.board, width: 320, height: 480, buttons: eink ? { ok: 0, up: 1 } : { ok: 0 }, caps: { eink } },
         state: { card_id: "c", rotation: 0, locked: false, inputs: {}, faults: [] }, ...extra });
       await settle();
       return r.body;
     },
+    /** The request in flight fails: to the page, its fate at the server is unknown. */
+    async fail() {
+      const r = requests.shift();
+      r.fail(new Error("gone"));
+      await settle();
+      return r.body;
+    },
+    /** The next poll of the page's timer, answered. */
+    async poll(extra) { world.tick(); return p.answer(extra); },
     board: name => get("boards").children.find(b => b.textContent === name).onclick(),
     verb: text => get("verb").onsubmit({ preventDefault() {}, target: { v: { value: text } } }),
     button: i => get("buttons").children[i],
@@ -60,6 +73,7 @@ function open() {
     stream: () => { const t = { stopped: false, stop() { this.stopped = true; } }; return { t, getTracks: () => [t] }; },
     say: (n = 1) => sources.at(-n).onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(1024).fill(.5) } }),
   };
+  vm.runInNewContext(script, world);
   return p;
 }
 const kinds = body => body.ops.map(o => o.op);
@@ -77,6 +91,8 @@ test("an action goes to the board it was made on, though a poll was in flight", 
 
 test("a held poll keeps both edges, their order and their times", async () => {
   const p = open();
+  await p.answer();
+  p.world.tick();
   p.finger("down", 10, 20);
   p.pass(30); p.finger("move", 12, 22);
   p.pass(50); p.finger("up", 12, 22);
@@ -187,4 +203,227 @@ test("a second permission is not ended by news of the first", async () => {
   p.get("mic").onclick();            // and on again, waiting for permission
   await p.answer({ mic_on: false });
   assert.equal(p.get("mic").getAttribute("aria-pressed"), "true");
+});
+
+// ---- a request that fails ----
+test("a release that went missing is made good, and nothing is sent twice", async () => {
+  for (const [press, release] of [
+    [p => p.finger("down", 10, 20), p => p.finger("up", 10, 20)],
+    [p => p.button(0).onpointerdown({ pointerId: 1 }), p => p.button(0).onpointerup({ pointerId: 1 })]]) {
+    const p = open();
+    await p.answer();
+    press(p);
+    const down = await p.answer(), [name] = Object.keys(down.holding);
+    assert.equal(down.holding[name], down.ops[0].id);
+    p.pass(80);
+    release(p);
+    const gone = await p.fail();
+    assert.deepEqual([gone.ops.map(o => o.down), gone.holding], [[false], {}]);
+    p.pass(500);
+    // The device may or may not have heard it: the page says what is true now, and since when.
+    const next = await p.poll();
+    assert.deepEqual([next.ops, next.holding, next.lost], [[], {}, gone.ops[0].at]);
+    assert.ok(next.request > gone.request);
+    assert.equal((await p.poll()).lost, undefined);
+  }
+});
+
+test("a press still held is still claimed after a failure", async () => {
+  const p = open();
+  await p.answer();
+  p.button(0).onpointerdown({ pointerId: 1 });
+  const { ops: [{ id }] } = await p.answer();
+  p.world.tick();
+  await p.fail();
+  assert.deepEqual({ ...(await p.poll()).holding }, { ok: id });
+});
+
+test("the board left behind is told again, whatever is on screen", async () => {
+  const p = open();
+  await p.answer();
+  p.finger("down", 10, 20);
+  await p.answer();
+  p.board("fnk0104s");               // lifts the finger, on the reTerminal
+  const gone = await p.fail();
+  assert.deepEqual([gone.board, gone.ops.map(o => o.down)], ["reterminal", [false]]);
+  const next = await p.poll();
+  assert.deepEqual([next.board, next.view, next.holding, next.lost], ["reterminal", false, {}, gone.ops[0].at]);
+  assert.equal((await p.poll()).board, "fnk0104s");
+});
+
+test("microphone off is made good after a failure", async () => {
+  const p = open();
+  const s = await listening(p);
+  const { holding, ops: [on] } = await p.answer({ mic_on: true });
+  assert.deepEqual({ ...holding }, { mic: on.id });
+  p.get("mic").onclick();
+  assert.equal(s.t.stopped, true);
+  const gone = await p.fail();
+  const next = await p.poll({ mic_on: false });
+  assert.deepEqual([next.ops, next.holding, next.lost], [[], {}, gone.ops[0].at]);
+});
+
+test("a microphone the device never heard about does not read as on", async () => {
+  for (const reached of [false, true]) {
+    const p = open();
+    const s = await listening(p);
+    await p.fail();                  // the request that said "on"
+    await p.poll({ mic_on: reached });
+    assert.equal(p.get("mic").getAttribute("aria-pressed"), String(reached));
+    assert.equal(s.t.stopped, !reached);
+  }
+});
+
+test("verbs and restarts are not repeated, and the page says so", async () => {
+  const p = open();
+  await p.answer();
+  for (const act of [() => p.verb("page settings"), () => p.get("reboot").onclick()]) {
+    act();
+    assert.equal((await p.fail()).ops.length, 1);
+    assert.match(p.get("error").textContent, /not answering.*may not have reached/);
+    assert.deepEqual((await p.poll()).ops, []);
+    assert.match(p.get("error").textContent, /^Your last action may not have reached/);
+  }
+  p.verb("status");
+  await p.answer();
+  assert.equal(p.get("error").textContent, "");
+  p.verb("status");
+  await p.fail();
+  assert.doesNotMatch(p.get("reply").textContent, /Sent/);
+  p.board("fnk0104s");               // whatever was said about the old board goes with it
+  assert.deepEqual([p.get("error").textContent, p.get("tele").children.length], ["", 0]);
+});
+
+test("after a lost change the controls show the device's own state", async () => {
+  const p = open();
+  await p.answer();
+  p.get("link").onclick();
+  assert.equal(p.get("link").getAttribute("aria-pressed"), "false");
+  await p.fail();
+  await p.poll({ link: true });
+  assert.equal(p.get("link").getAttribute("aria-pressed"), "true");
+});
+
+// ---- whose controls, whose picture ----
+test("nothing on the old board's screen works while the next one is starting", async () => {
+  const p = open();
+  await p.answer();
+  const up = p.button(1), battery = p.get("inputs").children[0].children[0];
+  p.board("fnk0104s");               // its first answer is held
+  up.onpointerdown({ pointerId: 1 });
+  up.onpointerup({ pointerId: 1 });
+  p.finger("down", 700, 400);
+  p.finger("up", 700, 400);
+  battery.oninput();
+  for (const id of ["link", "arm", "clear"]) p.get(id).onclick();
+  p.get("fixture").onchange({ target: { value: "0" } });
+  assert.deepEqual([p.get("glass").inert, p.get("buttons").inert, p.get("link").disabled], [true, true, true]);
+  await p.answer();
+  assert.deepEqual([p.get("glass").inert, p.get("buttons").inert, p.get("link").disabled], [false, false, false]);
+  assert.deepEqual((await p.poll()).ops, []);
+  // The normal control: the board that is on screen now.
+  p.finger("down", 10, 20);
+  p.button(0).onpointerdown({ pointerId: 2 });
+  const sent = [await p.answer(), await p.answer()];
+  assert.deepEqual(sent.map(b => [b.board, b.ops[0].op]), [["fnk0104s", "touch"], ["fnk0104s", "button"]]);
+});
+
+test("the glass takes no touch until its own picture is on it", async () => {
+  const p = open();
+  p.slow = true;
+  await p.answer();
+  p.finger("down", 10, 20);
+  p.finger("up", 10, 20);
+  assert.deepEqual([p.requests.length, (await p.poll()).frame], [0, ""]);
+  p.images[0].onload();
+  p.finger("down", 10, 20);
+  assert.deepEqual(kinds(await p.answer()), ["touch"]);
+  p.finger("up", 10, 20);
+  await p.answer();
+  p.boots.reterminal = 2;            // the device restarts by itself
+  await p.poll({ state: null });     // and is still drawing: the old picture stays, for looking at
+  p.finger("down", 10, 20);
+  assert.deepEqual([p.get("glass").inert, p.requests.length], [true, 0]);
+  await p.poll({ frame: "splash" });
+  p.finger("down", 10, 20);
+  assert.equal(p.requests.length, 0);
+  p.images.at(-1).onload();
+  p.finger("down", 10, 20);
+  assert.deepEqual(kinds(await p.answer({ frame: "splash" })), ["touch"]);
+});
+
+test("a picture from before a restart or a switch is not painted after it", async () => {
+  for (const act of [p => { p.boots.reterminal = 2; }, p => p.board("fnk0104s"), p => p.get("reboot").onclick()]) {
+    const p = open();
+    p.slow = true;
+    await p.answer({ frame: "before" });
+    act(p);
+    if (!p.requests.length) p.world.tick();
+    await p.answer({ frame: "after" });
+    p.images[0].onload();
+    assert.equal(p.get("glass").shows, undefined);
+    p.images[1].onload();
+    assert.equal(p.get("glass").shows, "after");
+  }
+});
+
+test("an answer from before a restart does not bring the old device back", async () => {
+  const p = open();
+  await p.answer();
+  p.world.tick();
+  p.get("reboot").onclick();         // while a poll is in flight
+  await p.answer();
+  assert.equal(p.get("glass").inert, true);
+  p.boots.reterminal = 2;
+  assert.deepEqual(kinds(await p.answer()), ["reboot"]);
+  assert.equal(p.get("glass").inert, false);
+});
+
+test("pictures that decode in the wrong order leave the newest, and the claim matches", async () => {
+  const p = open();
+  p.slow = true;
+  await p.answer({ frame: "older" });
+  await p.poll({ frame: "newer" });
+  p.images[1].onload();
+  p.images[0].onload();
+  assert.equal(p.get("glass").shows, "newer");
+  assert.equal((await p.poll({ frame: "newer" })).frame, "newer");
+  // In order: both are painted.
+  await p.poll({ frame: "third" });
+  p.images.at(-1).onload();
+  assert.deepEqual([p.get("glass").shows, (await p.poll({ frame: "third" })).frame], ["third", "third"]);
+  // One that never decodes is not claimed, so the device sends it again.
+  await p.poll({ frame: "broken" });
+  p.images.at(-1).onerror();
+  assert.equal((await p.poll({ frame: "broken" })).frame, "third");
+  p.images.at(-1).onload();
+  assert.equal(p.get("glass").shows, "broken");
+});
+
+test("a picture the device has already taken back does not land late", async () => {
+  const p = open();
+  await p.answer({ frame: "home" });
+  p.slow = true;
+  await p.poll({ frame: "flash" });
+  await p.poll({ frame: "home" });
+  p.images.at(-1).onload();
+  assert.equal(p.get("glass").shows, "home");
+});
+
+// ---- what a long session holds ----
+test("the log and the waiting microphone sound are bounded", async () => {
+  const p = open();
+  const log = (from, n) => Array.from({ length: n }, (_, i) => ({ event: "log", t_us: 0, level: "I", tag: "t", msg: `m${from + i}` }));
+  await p.answer({ events: log(0, 500) });
+  await p.poll({ events: log(500, 500) });
+  assert.equal(p.get("log").childNodes.length, 600);
+  assert.match(p.get("log").childNodes.at(-1).data, /m999/);
+  p.get("mic").onclick();
+  p.permissions.shift().yes(p.stream());
+  await settle();
+  await p.answer({ mic_on: true });
+  p.world.tick();                    // held up
+  for (let i = 0; i < 500; ++i) p.say();
+  await p.answer({ mic_on: true });
+  assert.equal(kinds(await p.poll({ mic_on: true })).length, 32);
 });

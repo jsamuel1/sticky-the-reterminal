@@ -158,9 +158,11 @@ foreach(board ${BOARDS})
   if(VDEV_ASAN)
     target_compile_options(vdev-${board} PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=undefined)
     target_link_options(vdev-${board} PRIVATE -fsanitize=address,undefined)
-    # Known upstream over-read, value unused: iot_button.c:235 indexes one past
-    # the long-press callbacks while a button stays held. Vendor code is not
-    # edited here (AGENTS.md), so only this file goes uninstrumented.
+    # Known upstream bug: iot_button.c:235 reads one element past the long-press
+    # callbacks while a button stays held. That is undefined behaviour, and it is
+    # in the shipped firmware too. Vendor code is not edited here (AGENTS.md), so
+    # this one file is built without AddressSanitizer to let the rest be checked:
+    # a second address error in it would go unseen.
     set_property(SOURCE ${VENDOR}/button/iot_button.c APPEND PROPERTY COMPILE_OPTIONS -fno-sanitize=address)
   endif()
 

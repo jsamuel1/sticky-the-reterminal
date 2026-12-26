@@ -14,6 +14,10 @@ Two kinds of number, never mixed:
           multiple of a fixed calibration loop. Held to 2.5x, which catches an
           accidental O(n^2), not a 20 % slowdown.
 
+The leak limit covers allocations the firmware made, which mem.cpp tracks. It
+says nothing about the simulated parts, this Python process or the viewer's page;
+test_environment.py and test_viewer.py hold those.
+
 None of them is an ESP32-S3 number. Virtual latency contains the firmware's
 polling, delays and scheduling, plus the e-ink BUSY time the scenario was told
 to use; it contains no CPU, bus or display time. docs/virtual-devices.md says
@@ -42,7 +46,7 @@ CARDS = {
 }
 MODEL_TOLERANCE = 0.02
 HOST_FACTOR = 2.5
-LEAK_BYTES_PER_ITERATION = 16
+LEAK_BYTES_PER_ITERATION = 16  # firmware allocations only
 
 
 def calibrate() -> float:
@@ -204,7 +208,7 @@ def main():
             print(f"{b + '/' + name:38}{k['virtual_latency_ms']:9.1f}{k['allocations']:8.0f}{k['allocated_bytes']:10d}"
                   f"{k['peak_bytes']:10d}{k['panel_bytes']:9d}{m['leak_bytes_per_iteration']:8.1f}{m['host']['cpu_us_min']:12.0f}")
             if m["leak_bytes_per_iteration"] > LEAK_BYTES_PER_ITERATION:
-                failures.append(f"{b}/{name}: {m['leak_bytes_per_iteration']} bytes per iteration never freed")
+                failures.append(f"{b}/{name}: {m['leak_bytes_per_iteration']} bytes of firmware allocations per iteration never freed")
     print(f"\nresults: {a.out.resolve()}")
     ref = HERE / "bench_baseline.json"
     if a.update:

@@ -29,8 +29,17 @@ device sound here** and **Use my microphone** are off until you turn them on.
 
 - An action goes to the board you made it on, with the time you made it. A slow
   answer from the server does not turn a tap into a long press.
+- If the server misses a request, nothing is sent twice. Buttons, fingers and the
+  microphone you have let go of are let go on the device as soon as it answers
+  again. Anything else you did is reported as uncertain, for you to repeat.
+- The controls are dimmed, and do nothing, until the device on screen has
+  answered. The glass waits for its own first picture too.
 - Your microphone works for one board. It turns off when you switch board or
   restart the device, and nothing already recorded is used after that.
+- The viewer keeps no recordings. A voice message goes to the in-memory backend,
+  which drops it. The last 600 log lines and the last 20 requests, replies and
+  events stay in memory until you stop the server. A device in a Python script
+  keeps everything, so that a test can look at it.
 - **Power cycle** keeps the sliders, the Wi-Fi switch and the microphone fixture.
   Any restart clears armed faults.
 
@@ -156,8 +165,14 @@ It writes JSON with two separate groups of numbers.
 | `model` | Allocations and bytes, peak heap, bytes sent to the panel, task switches, virtual latency | Identical every run | more than 2 % above the baseline |
 | `host` | CPU time of the firmware's own code on this computer | Varies | more than 2.5× the baseline, relative to a calibration loop |
 
-A workload that leaves more than 16 bytes behind per iteration also fails. The
-report includes peak process memory and stack use per task.
+A workload that leaves more than 16 bytes behind per iteration also fails. That
+count covers the firmware's own allocations and nothing else. It does not see the
+simulated parts, the Python process or the browser page. Their memory has its own
+tests: `test_the_simulated_parts_leave_nothing_behind` and
+`test_a_long_session_keeps_no_recording_and_little_else`, and the page's log and
+sound queue in `viewer_page_test.mjs`.
+
+The report includes peak process memory and stack use per task.
 
 **These are host numbers.** The build is 64-bit, on another processor, with
 another allocator. Compare one revision with another; do not read them as

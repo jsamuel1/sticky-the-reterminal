@@ -60,14 +60,20 @@ def build(asan: bool = False) -> pathlib.Path:
 
 
 class Backend:
-    """The tiny.technology API as far as the firmware uses it, in memory."""
+    """The tiny.technology API as far as the firmware uses it, in memory.
 
-    def __init__(self):
+    It keeps every request, event, reply and recording for a test to look at.
+    With `keep` it holds only the newest `keep` of each, no request bodies and no
+    recordings: for a session that a person leaves running."""
+
+    def __init__(self, keep: int | None = None):
+        self.keep = keep
         self.requests: list[dict] = []
         self.inbox: list[dict] = []           # envelopes waiting for a poll
         self.replies: dict[str, str] = {}
         self.events: list[dict] = []
-        self.media: list[bytes] = []
+        self.media: list[bytes] = []          # what was uploaded: empty with `keep`
+        self.uploads = 0
         self.unread = 0
         self.features: list[str] = []
         self.answer: object = "Hello from the virtual backend."  # str | dict (raw reply)
@@ -81,7 +87,16 @@ class Backend:
         self._n += 1
         eid = f"env-{self._n}"
         self.inbox.append({"id": eid, "payload": {"prompt": prompt}})
+        self._trim()
         return eid
+
+    def _trim(self):
+        if self.keep is None:
+            return
+        for seq in (self.requests, self.events, self.inbox):
+            del seq[:-self.keep]
+        while len(self.replies) > self.keep:
+            del self.replies[next(iter(self.replies))]
 
     def handle(self, req: dict) -> dict:
         path = "/" + req["url"].split("://", 1)[-1].split("/", 1)[-1]
@@ -89,7 +104,8 @@ class Backend:
             body = json.loads(req["body"]) if req["body"] else {}
         except ValueError:
             body = {}
-        self.requests.append({"path": path, "method": req["method"], "json": body, "t_us": req["t_us"]})
+        self.requests.append({"path": path, "method": req["method"], "json": body if self.keep is None else {}, "t_us": req["t_us"]})
+        self._trim()
         if self.down:
             return {"error": self.down}
         over = self.overrides.get(path)
@@ -115,8 +131,10 @@ class Backend:
             self.events.append(body)
             return {"ok": True}
         if path == "/api/media":
-            self.media.append(base64.b64decode(body["data"]))
-            return {"url": f"https://plugin.tiny.technology/media/vdev-{len(self.media)}"}
+            self.uploads += 1
+            if self.keep is None:
+                self.media.append(base64.b64decode(body["data"]))
+            return {"url": f"https://plugin.tiny.technology/media/vdev-{self.uploads}"}
         if path == "/api/devices/transcribe":
             return {"text": self.transcript}
         if path == "/api/devices/ask":
@@ -152,6 +170,7 @@ class Device:
         self.log_level = 3 if log else 0
         self.events: list[dict] = []
         self.resets: list[dict] = []
+        self.reset_count = 0                  # `resets` may be trimmed by its reader
         self.asleep: dict | None = None
         self.info: dict = {}
         self.t_us = 0
@@ -161,7 +180,7 @@ class Device:
 
     # -- process ---------------------------------------------------------------
     def _start(self, reset: str, wake: str = "none", ext1: int = 0, slept_s: float = 0):
-        self._err = open(self.state_dir / "stderr.txt", "a+")
+        self._err = open(self.state_dir / "stderr.txt", "w+")  # this process's only
         # Coroutine stacks defeat LeakSanitizer; leaks are counted by mem.cpp.
         env = {"ASAN_OPTIONS": "detect_leaks=0:detect_stack_use_after_return=0", **os.environ}
         self.proc = subprocess.Popen(
@@ -236,6 +255,7 @@ class Device:
     def _after_reset(self, ev: dict):
         self._hang_up()
         self.resets.append(ev)
+        self.reset_count += 1
         self.inputs["rtc_epoch"] = ev["rtc_epoch"]  # the firmware may have set the chip
         self.inputs["rtc_valid"] = ev["rtc_valid"]
         self._pass(ev["t_us"] / 1e6)
@@ -293,10 +313,10 @@ class Device:
         """Like run(until=...), across reboots; fails if it never happens."""
         left = ms
         while left > 0:
-            before, n = self.t_us, len(self.resets)
+            before, n = self.t_us, self.reset_count
             if self.run(left, until=text):
                 return
-            if self.asleep is not None or len(self.resets) == n:
+            if self.asleep is not None or self.reset_count == n:
                 break
             left -= (self.resets[-1]["t_us"] - before) / 1000
         raise VdevError(f"{self.board}: {text!r} not seen within {ms} ms\n" + "\n".join(self.logs()[-25:]))

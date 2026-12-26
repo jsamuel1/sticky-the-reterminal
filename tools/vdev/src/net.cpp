@@ -302,7 +302,16 @@ esp_err_t esp_http_client_cleanup(esp_http_client_handle_t c) {
 // ---- esp_http_server: the softAP setup portal ---------------------------------
 namespace {
 struct Req { std::string in, out, status = "200 OK", type = "text/html"; size_t pos = 0; bool done = false; };
-struct Job { httpd_uri_t uri; std::string path; Req r; };
+// The caller and the worker both use a job, and either may finish first: the
+// caller gives up after 10 s, and a handler may go on after its response. The
+// second of them frees it.
+struct Job {
+    httpd_uri_t uri;
+    std::string path;
+    Req r;
+    int users = 2;
+    static void drop(Job *j) { if (--j->users == 0) delete j; }
+};
 std::vector<httpd_uri_t> g_uris;
 QueueHandle_t g_httpd_q = nullptr;
 void httpd_task(void *) {
@@ -314,6 +323,7 @@ void httpd_task(void *) {
         j->uri.handler(&rq);
         HostScope hs;
         if (!j->r.done) { j->r.status = "500 no response"; j->r.done = true; }
+        Job::drop(j);
     }
 }
 }  // namespace
@@ -326,13 +336,19 @@ cJSON *portal(const std::string &method, const std::string &uri, const std::stri
         if (path != u.uri || (method == "POST") != (u.method == HTTP_POST)) continue;
         auto *j = new Job{u, uri, {}};
         j->r.in = body;
-        at(now_us(), [j] { xQueueSend(g_httpd_q, &j, 0); });
+        at(now_us(), [j] {
+            if (xQueueSend(g_httpd_q, &j, 0) == pdTRUE) return;
+            j->r.status = "503 busy";
+            j->r.done = true;
+            Job::drop(j);
+        });
         run_until(now_us() + 10000000, [j] { return j->r.done; });
         cJSON *o = cJSON_CreateObject();
         cJSON_AddStringToObject(o, "status", j->r.status.c_str());
         cJSON_AddStringToObject(o, "type", j->r.type.c_str());
         cJSON_AddStringToObject(o, "body", j->r.out.c_str());
-        return o;  // j is left to the handler, which may still be running
+        Job::drop(j);
+        return o;
     }
     return nullptr;
 }

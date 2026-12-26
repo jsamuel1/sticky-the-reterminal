@@ -2,6 +2,7 @@
 import base64
 import datetime
 import json
+import os
 import struct
 import unittest
 
@@ -245,6 +246,22 @@ class Network(Scenario):
         page = d.portal("GET", "/")
         self.assertEqual(page["status"], "200 OK")
         self.assertIn("<", page["body"])
+
+    @unittest.skipIf(os.environ.get("VDEV_ASAN") == "1", "AddressSanitizer has no heap totals")
+    @each(enrolled=False)
+    def test_the_simulated_parts_leave_nothing_behind(self, d):
+        """The firmware's leak count leaves the harness out; this one has both."""
+        def heap() -> int:
+            return d.telemetry()["host_process_heap_bytes"]
+        size = len(d.portal("GET", "/")["body"])
+        self.assertGreater(size, 1000)
+        for work in (lambda: d.portal("GET", "/"), lambda: d.run(1000)):
+            for _ in range(5):
+                work()
+            before = heap()
+            for _ in range(50):
+                work()
+            self.assertLess(heap() - before, 5 * size)
 
     @each()
     def test_backend_outage_is_ridden_out(self, d):
