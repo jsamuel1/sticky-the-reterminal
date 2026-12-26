@@ -65,7 +65,9 @@ class Session:
     That news can also be lost. So every request says what its page still holds,
     and anything the device holds for that page beyond that is let go. A press is
     known by its page and number: another copy of the viewer cannot end it or
-    keep it alive, and hearing the same thing twice changes nothing.
+    keep it alive, and hearing the same thing twice changes nothing. The PWR key
+    acts when it comes up, so only the page's own end of an accepted press counts:
+    one that was refused, or that the server had to end, does nothing.
 
     A page acts on what it sees, so each action names the boot it was made for,
     and does nothing to a later one. Every press, and the permission to use the
@@ -84,6 +86,7 @@ class Session:
         # "touch", a button or "mic" (the page's own microphone, opt-in) -> (page,
         # number). All of them belong to one page.
         self.held: dict[str, tuple[str, object]] = {}
+        self.pwr_since = 0.0          # Session.clock when the held "pwr" went down
         self.fixture = 440.0          # Hz, 0 = silence; outlives a new device
         self.clock = 0.0              # device ms spent since the session began
         self.spent = self.slept = time.monotonic()
@@ -176,7 +179,7 @@ class Session:
                 self.dev.mic_host(False)
             elif name == "touch":
                 self.dev.touch(False, 0, 0)
-            else:
+            elif name != "pwr":  # which has done nothing yet, and now never will
                 self.dev.release(name)
 
     @staticmethod
@@ -279,7 +282,7 @@ class Session:
             if self.held.get("mic") == me:
                 d.mic_live(base64.b64decode(c["pcm"]))
             return
-        if name and name != "pwr" and (not on or c.get("move")):
+        if name and (not on or c.get("move")):
             # The rest of a press. If that press is over, there is nothing left to do.
             if self.held.get(name) == me:
                 if not on:
@@ -291,10 +294,7 @@ class Session:
         if name:
             if self.owner() not in (None, page):
                 raise Refused(TAKEN)
-            if name == "pwr":  # one click, sent when it ends
-                if not on:
-                    d._cmd("pmu_key", long=c.get("ms", 0) >= 1000)
-            elif d.asleep is None or name == "mic":  # a sleeping device feels nothing
+            if d.asleep is None or name == "mic":  # a sleeping device feels nothing
                 self.press(name, on, c)
                 self.held[name] = me
         elif op == "wake":
@@ -320,6 +320,13 @@ class Session:
             self.dev.touch(on, c["x"], c["y"])
         elif name == "mic":
             self.dev.mic_host(on)
+        elif name not in self.dev.info["buttons"]:
+            raise VdevError(f"{self.board} has no {name} button")
+        elif name == "pwr":  # the power chip reports a whole press, when it ends
+            if on:
+                self.pwr_since = self.clock
+            else:
+                self.dev._cmd("pmu_key", long=self.clock - self.pwr_since >= 1000)
         else:
             (self.dev.hold if on else self.dev.release)(name)
 

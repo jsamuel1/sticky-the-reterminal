@@ -175,7 +175,11 @@ class Device:
         self.t_us = 0
         self.on_event = None
         self.proc: subprocess.Popen | None = None
-        self._start("poweron")
+        try:
+            self._start("poweron")
+        except BaseException:  # nobody else has it, to close it
+            self.close()
+            raise
 
     # -- process ---------------------------------------------------------------
     def _start(self, reset: str, wake: str = "none", ext1: int = 0, slept_s: float = 0):

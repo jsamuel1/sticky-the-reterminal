@@ -209,6 +209,13 @@ void add_caps(cJSON *e) {
 #endif
 }
 
+bool write_file(const std::string &path, const void *data, size_t n) {
+    FILE *f = fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const bool ok = !n || fwrite(data, 1, n, f) == n;
+    return fclose(f) == 0 && ok;
+}
+
 // Returns an error text, or empty. `r` collects extra reply fields.
 std::string handle(const std::string &cmd, const cJSON *c, cJSON *r) {
     if (cmd == "run") {
@@ -262,9 +269,7 @@ std::string handle(const std::string &cmd, const cJSON *c, cJSON *r) {
         cJSON_AddNumberToObject(r, "h", vdev::glass().h);
         cJSON_AddStringToObject(r, "fnv1a", hex);
         if (const std::string p = jstr(c, "path"); !p.empty()) {
-            FILE *f = fopen(p.c_str(), "wb");
-            if (!f || fwrite(px.data(), 1, px.size(), f) != px.size()) return "cannot write " + p;
-            fclose(f);
+            if (!write_file(p, px.data(), px.size())) return "cannot write " + p;
         }
     } else if (cmd == "mic") {
         const std::string p = jstr(c, "path"), live = jstr(c, "pcm_b64");
@@ -283,9 +288,7 @@ std::string handle(const std::string &cmd, const cJSON *c, cJSON *r) {
         cJSON_AddNumberToObject(r, "samples", (double)s.size());
         cJSON_AddNumberToObject(r, "rate", 16000);
         if (const std::string p = jstr(c, "path"); !p.empty()) {
-            FILE *f = fopen(p.c_str(), "wb");
-            if (!f || (!s.empty() && fwrite(s.data(), 2, s.size(), f) != s.size())) return "cannot write " + p;
-            fclose(f);
+            if (!write_file(p, s.data(), s.size() * sizeof s[0])) return "cannot write " + p;
         }
     } else if (cmd == "console") {
         g_console_in += jstr(c, "line") + "\n";

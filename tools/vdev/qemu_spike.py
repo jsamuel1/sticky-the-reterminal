@@ -84,9 +84,10 @@ with tempfile.TemporaryDirectory() as td:
             p.wait(0.1)
             print(f"qemu exited {p.returncode} after {time.time() - t0:.1f} s")
         except subprocess.TimeoutExpired:
+            print(f"stopped after {a.seconds:.0f} s, still running")
+        finally:
             p.kill()
             p.wait()
-            print(f"stopped after {a.seconds:.0f} s, still running")
     print("--- program counters (0x42xxxxxx = app code in flash, 0x403xxxxx = internal RAM, 0x40000000+ = ROM)")
     print("   ", ", ".join(f"{pc} x{n}" for pc, n in pcs.most_common(8)) or "none")
     print("--- UART0"), print(serial.read_text(errors="replace") if serial.exists() else "(nothing)")

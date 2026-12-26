@@ -1,8 +1,11 @@
 """Which boards exist, what each one has, and that none can touch the real world."""
 import json
+import os
 import re
 import subprocess
+import tempfile
 import unittest
+from unittest import mock
 
 from common import BOARDS, REPO, Device, Scenario, VdevError, each
 
@@ -60,6 +63,24 @@ class Boards(Scenario):
     @each()
     def test_ble_is_reported_absent_not_faked(self, d):
         self.assertTrue(any("ble beacon: ESP_ERR_NOT_SUPPORTED" in line for line in d.logs()))
+
+    def test_a_device_that_fails_to_start_leaves_nothing_running(self):
+        def children():
+            return subprocess.run(["pgrep", "-P", str(os.getpid()), "-f", "vdev-"], capture_output=True, text=True).stdout
+        for b in BOARDS:
+            with self.subTest(board=b), tempfile.TemporaryDirectory() as tmp, mock.patch.object(tempfile, "tempdir", tmp):
+                before = children()
+                with self.assertRaisesRegex(VdevError, "unknown input") as failed:
+                    Device(b, inputs={"batery_mv": 1})
+                self.assertEqual((children(), os.listdir(tmp)), (before, []), failed.exception)
+
+    @each(enrolled=False)
+    def test_a_file_that_cannot_be_written_is_an_error_and_is_closed(self, d):
+        fds = f"/proc/{d.proc.pid}/fd"
+        before = len(os.listdir(fds))
+        with self.assertRaisesRegex(VdevError, "cannot write"):
+            d._cmd("frame", path="/dev/full")
+        self.assertEqual(len(os.listdir(fds)), before)
 
     @each(enrolled=False)
     def test_misspelt_faults_and_inputs_are_refused(self, d):

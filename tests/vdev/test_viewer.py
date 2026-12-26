@@ -239,8 +239,8 @@ class Server(Scenario):
     def test_only_one_page_presses_at_a_time(self):
         b = "amoled18"
         s = self.session(b)
-        contenders = [{"op": "button", "name": "ok"}, {"op": "touch", "x": 5, "y": 5}, {"op": "button", "name": "pwr", "ms": 80}]
-        for mine in ({"op": "button", "name": "ok"}, {"op": "touch", "x": 9, "y": 9}, {"op": "mic_host"}):
+        contenders = [{"op": "button", "name": "ok"}, {"op": "touch", "x": 5, "y": 5}, {"op": "button", "name": "pwr"}]
+        for mine in ({"op": "button", "name": "ok"}, {"op": "touch", "x": 9, "y": 9}, {"op": "button", "name": "pwr"}, {"op": "mic_host"}):
             down = {"on": True} if mine["op"] == "mic_host" else {"down": True}
             up = dict.fromkeys(down, False)
             with self.subTest(held=mine):
@@ -261,6 +261,96 @@ class Server(Scenario):
                 self.post(b, self.at(0, op="touch", id=9, down=False, x=6, y=6), page="b")
                 self.assertEqual(s.held, {})
 
+    def pwr(self, down: bool, ms: float = 0, n: int = 1) -> dict:
+        return self.at(ms, op="button", name="pwr", id=n, down=down)
+
+    def pwr_heard(self, s) -> list[str]:
+        """What the shipped firmware made of the PWR key, given time to notice."""
+        s.advance(3000)
+        return [e["msg"].split(": ")[1] for _, e in s.log if e.get("msg", "").startswith("PWR key: ")]
+
+    def test_pwr_acts_once_when_an_accepted_press_ends(self):
+        b = "amoled18"
+        for ms, heard in ((80, "short"), (900, "short"), (1300, "long - sleeping")):
+            for batched in (True, False):
+                with self.subTest(ms=ms, batched=batched):
+                    s = self.session(b, pair=True)
+                    if batched:
+                        self.post(b, self.pwr(True), self.pwr(False, ms))
+                    else:
+                        self.post(b, self.pwr(True))
+                        self.page_ms += ms / 2
+                        self.post(b)
+                        self.assertEqual(s.owner(), "a")
+                        self.post(b, self.pwr(False, ms / 2))
+                    self.assertEqual(s.held, {})
+                    self.post(b, self.pwr(False))  # heard twice
+                    self.assertEqual(self.pwr_heard(s), [heard])
+                    self.assertEqual(s.dev.asleep is not None, ms > 1000)
+
+    def test_pwr_does_nothing_for_a_press_that_was_refused_or_cut_short(self):
+        b = "amoled18"
+
+        def refused(s):  # the other tab lets go before this one does
+            self.post(b, self.at(0, op="touch", id=1, down=True, x=5, y=5), page="b")
+            self.assertEqual(self.post(b, self.pwr(True))["refused"], serve.TAKEN)
+            self.post(b, self.at(60, op="touch", id=1, down=False, x=5, y=5), page="b")
+            self.post(b, self.pwr(False, 1300))
+
+        def never_began(s):
+            self.post(b, self.pwr(False, 1300))
+
+        def another_press(s):
+            self.post(b, self.pwr(True))
+            self.post(b, self.pwr(False, 1300, n=2), holding={"pwr": 1})
+            self.assertEqual(s.owner(), "a")
+
+        def another_page(s):
+            self.post(b, self.pwr(True))
+            self.post(b, self.pwr(False, 1300), page="b")
+            self.assertEqual(s.owner(), "a")
+
+        def lost_end(s):
+            self.post(b, self.pwr(True))
+            end = self.pwr(False, 1300)
+            self.post(b, holding={}, lost=end["at"])
+            self.assertIsNone(s.owner())
+            self.post(b, end)
+
+        def page_gone(s):
+            self.post(b, self.pwr(True))
+            s.pages["a"].seen -= serve.GONE_S
+            s.step()
+            self.assertIsNone(s.owner())
+            self.post(b, self.pwr(False, 1300))
+
+        def restarted(s):
+            self.post(b, self.pwr(True))
+            self.post(b, self.at(0, op="reboot"), page="b")
+            s.dev.boot()
+            self.post(b, self.pwr(False, 1300))
+
+        def restarted_itself(s):
+            self.post(b, self.pwr(True))
+            n = s.boots
+            s.dev.console(json.dumps({"config": {"name": "x"}}))
+            self.post(b, self.pwr(False, 5000))
+            self.assertEqual(s.boots, n + 1)
+            s.dev.boot()
+        for spoil in (refused, never_began, another_press, another_page, lost_end, page_gone, restarted, restarted_itself):
+            with self.subTest(spoil.__name__):
+                s = self.session(b, pair=True)
+                spoil(s)
+                self.assertEqual(self.pwr_heard(s), [])
+                self.assertIsNone(s.dev.asleep)
+
+    def test_a_button_the_board_lacks_is_an_error(self):
+        for b, name in (("reterminal", "pwr"), ("fnk0104s", "pwr"), ("amoled18", "up")):
+            with self.subTest(board=b):
+                s = self.session(b)
+                out = self.post(b, self.at(0, op="button", name=name, id=1, down=True))
+                self.assertEqual((out["error"], s.held), (f"{b} has no {name} button", {}))
+
     EVERY = ({"op": "set", "inputs": {"battery_mv": 3660}}, {"op": "link", "up": False}, {"op": "fault", "name": "nvs_write", "count": -1},
              {"op": "mic_fixture", "tone": 0}, {"op": "verb", "text": "status"}, {"op": "touch", "id": 1, "down": True, "x": 5, "y": 5},
              {"op": "button", "name": "ok", "id": 2, "down": True}, {"op": "mic_host", "id": 3, "on": True})
@@ -279,7 +369,7 @@ class Server(Scenario):
                 self.post(b, self.at(0, op="reboot"), page="b")
                 s.dev.boot()
                 old = self.seen[b, "a"]
-                for op in ({"op": "clear_faults"}, {"op": "wake"}, {"op": "button", "name": "pwr", "ms": 80, "down": False}, *self.EVERY):
+                for op in ({"op": "clear_faults"}, {"op": "wake"}, {"op": "button", "name": "pwr", "id": 9, "down": True}, *self.EVERY):
                     self.assertEqual(self.post(b, self.at(0, boot=old, **op))["refused"], serve.STALE, op)
                     self.assertEqual(self.post(b, self.at(0, **{**op, "boot": ""}))["refused"], serve.STALE, op)
                 self.untouched(s)

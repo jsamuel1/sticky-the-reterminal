@@ -37,6 +37,9 @@ device sound here** and **Use my microphone** are off until you turn them on.
   again. Anything else you did is reported as uncertain, for you to repeat.
 - The controls are dimmed, and do nothing, until the device on screen has
   answered. The glass waits for its own first picture too.
+- PWR on the AMOLED-1.8 acts when you let go: a short press turns the page, one of
+  a second or more puts the device to sleep. A press that was refused, or whose
+  end never reached the server, does nothing.
 - An action works only on the boot you were looking at. If the device has
   restarted since, by itself or from another tab, the action is refused and the
   page says so. **Power cycle**, **Factory state** and **Paired state** always
@@ -46,7 +49,9 @@ device sound here** and **Use my microphone** are off until you turn them on.
   They can still move sliders, send verbs and restart the device.
 - Your microphone works for one board, until that board next sleeps or restarts,
   whatever the cause. It also turns off when you switch board. Nothing already
-  recorded is used after that, and only you can turn it on again.
+  recorded is used after that, and only you can turn it on again. If the browser
+  cannot use it after you gave permission, it is released at once and the page
+  says why.
 - The viewer keeps no recordings. A voice message goes to the in-memory backend,
   which drops it. The last 600 log lines and the last 20 requests, replies and
   events stay in memory until you stop the server. A device in a Python script

@@ -25,13 +25,15 @@ class Element {
 }
 
 function open() {
-  const elements = {}, requests = [], sources = [], permissions = [], images = [];
+  const elements = {}, requests = [], sources = [], permissions = [], images = [], contexts = [];
   let now = 1000;
   const get = id => elements[id] ??= new Element(id);
   class AudioContext {
-    constructor() { this.closed = false; }
-    createScriptProcessor() { const p = { connect() {} }; sources.push(p); return p; }
-    createMediaStreamSource() { return { connect: p => p }; }
+    constructor() { this.fails("AudioContext"); this.closed = false; this.destination = {}; contexts.push(this); }
+    fails(at) { if (p.broken === at) throw new Error("no " + at); }
+    createScriptProcessor() { this.fails("ScriptProcessor"); const s = { connect: () => this.fails("output") }; sources.push(s); return s; }
+    createMediaStreamSource() { this.fails("source"); return { connect: () => this.fails("input") }; }
+    resume() {}
     close() { this.closed = true; }
   }
   const world = {
@@ -44,7 +46,7 @@ function open() {
   };
   const boots = { reterminal: 1, fnk0104s: 1, amoled18: 1 };
   const p = {
-    get, requests, sources, permissions, images, boots, world, slow: false,
+    get, requests, sources, permissions, images, contexts, boots, world, slow: false, broken: "",
     pass: ms => { now += ms; },
     /** Answer the request in flight as its board would, and return its body. */
     async answer(extra = {}) {
@@ -52,7 +54,7 @@ function open() {
       const eink = r.body.board === "reterminal";
       const frame = extra.frame ?? "home of " + r.body.board;
       r.answer({ seq: 9, events: [], error: "", frame, ...(r.body.view && r.body.frame !== frame ? { png: frame } : {}), boot: boots[r.body.board], mic_on: false, fixture: 440, link: true,
-        info: { board: r.body.board, name: r.body.board, width: 320, height: 480, buttons: eink ? { ok: 0, up: 1 } : { ok: 0 }, caps: { eink } },
+        info: { board: r.body.board, name: r.body.board, width: 320, height: 480, buttons: { ok: 0, ...(eink && { up: 1 }), ...(r.body.board === "amoled18" && { pwr: true }) }, caps: { eink } },
         state: { card_id: "c", rotation: 0, locked: false, inputs: {}, faults: [] }, ...extra });
       await settle();
       return r.body;
@@ -209,7 +211,69 @@ test("a second permission is not ended by news of the first", async () => {
   assert.equal(p.get("mic").getAttribute("aria-pressed"), "true");
 });
 
+for (const part of ["AudioContext", "ScriptProcessor", "source", "input", "output"]) {
+  test(`a microphone whose ${part} fails is given back`, async () => {
+    const p = open();
+    p.broken = part;
+    const s = await listening(p);
+    assert.deepEqual([s.t.stopped, p.contexts.map(c => c.closed)], [true, part === "AudioContext" ? [] : [true]]);
+    assert.equal(p.get("mic").getAttribute("aria-pressed"), "false");
+    assert.equal(p.get("snd").textContent, `Microphone not available: no ${part}`);
+    if (p.sources.length) p.say();
+    const { ops, holding } = await p.poll();
+    assert.deepEqual([ops, holding], [[], {}]);   // the device never hears of it
+    // Once it works again, so does the button.
+    p.broken = "";
+    p.get("mic").onclick();
+    const again = p.stream();
+    p.permissions.shift().yes(again);
+    await settle();
+    assert.deepEqual((await p.answer({ mic_on: true })).ops.map(o => [o.op, o.on]), [["mic_host", true]]);
+    assert.deepEqual([again.t.stopped, p.contexts.at(-1).closed, p.get("mic").getAttribute("aria-pressed")], [false, false, "true"]);
+    p.get("mic").onclick();
+    assert.deepEqual([again.t.stopped, p.contexts.at(-1).closed], [true, true]);
+  });
+}
+
+test("sound that cannot start does not read as on", async () => {
+  const p = open();
+  await p.answer();
+  p.broken = "AudioContext";
+  p.get("play").onclick();
+  assert.notEqual(p.get("play").getAttribute("aria-pressed"), "true");
+  assert.match(p.get("snd").textContent, /^Sound not available/);
+  assert.equal((await p.poll()).sound, false);
+  p.broken = "";
+  p.get("play").onclick();
+  assert.equal(p.get("play").getAttribute("aria-pressed"), "true");
+  assert.equal((await p.poll()).sound, true);
+});
+
 // ---- a request that fails ----
+test("a PWR press is claimed until it ends, and a lost end of it is reported", async () => {
+  const p = open();
+  p.board("amoled18");
+  await p.answer();
+  await p.poll();
+  const pwr = p.button(1);
+  pwr.onpointerdown({ pointerId: 1 });
+  const down = await p.answer();
+  assert.deepEqual([down.ops.map(o => [o.name, o.down]), { ...down.holding }], [[["pwr", true]], { pwr: down.ops[0].id }]);
+  p.pass(1300);
+  pwr.onpointerup({ pointerId: 1 });
+  const gone = await p.fail();
+  assert.deepEqual([gone.ops.map(o => [o.id, o.down, o.at - down.ops[0].at]), gone.holding], [[[down.ops[0].id, false, 1300]], {}]);
+  const next = await p.poll();
+  assert.deepEqual([next.ops, next.holding, next.lost], [[], {}, gone.ops[0].at]);
+  assert.match(p.get("error").textContent, /^Your last action may not have reached/);
+  // Refused: the end of that press does not take the explanation away.
+  pwr.onpointerdown({ pointerId: 1 });
+  await p.answer({ refused: "taken" });
+  pwr.onpointerup({ pointerId: 1 });
+  await p.answer();
+  assert.equal(p.get("error").textContent, "taken");
+});
+
 test("a release that went missing is made good, and nothing is sent twice", async () => {
   for (const [press, release] of [
     [p => p.finger("down", 10, 20), p => p.finger("up", 10, 20)],

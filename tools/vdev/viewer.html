@@ -135,8 +135,9 @@ const REPLY = $("reply").textContent;
 let sent = 0, doubt = "", resync = false;
 const holding = to => Object.fromEntries([...held, ...(mic?.on ? [["mic", mic]] : [])]
   .filter(([, h]) => h.to === to).map(([name, h]) => [name, h.id]));
-const ends = o => o.name !== "pwr" && (o.down === false || o.on === false);
-const acts = o => !ends(o) && o.op !== "mic" && o.op !== "mic_host";
+const ends = o => o.down === false || o.on === false;
+// PWR does its work when it comes up, so a lost end of it is a lost action too.
+const acts = o => o.name === "pwr" || !ends(o) && o.op !== "mic" && o.op !== "mic_host";
 async function exchange(to, body) {
   let why = "The virtual device server is not answering.";
   try {
@@ -203,8 +204,8 @@ function setup(d) {
     const lift = () => { if (live === mine) letGoOf(name); };
     const press = () => {
       if (live !== mine || held.has(name)) return;
-      const to = board, t = performance.now(), id = ++presses;
-      held.set(name, { to, id, end: () => { held.delete(name); send({ op: "button", name, id, down: false, ms: performance.now() - t }, to); } });
+      const to = board, id = ++presses;
+      held.set(name, { to, id, end: () => { held.delete(name); send({ op: "button", name, id, down: false }, to); } });
       send({ op: "button", name, id, down: true }, to);
     };
     b.onpointerdown = e => { b.setPointerCapture(e.pointerId); press(); };
@@ -311,21 +312,27 @@ $("wake").onclick = () => { if (seen) send({ op: "wake", by: "ok" }); };
 
 // ---- sound: opt-in both ways ----
 $("play").onclick = () => {
+  if (!sound) {
+    try { ctx = ctx || new AudioContext(); } catch (e) { $("snd").textContent = "Sound not available: " + e.message; return; }
+    ctx.resume();
+  }
   sound = !sound;
   $("play").setAttribute("aria-pressed", sound);
-  if (sound) { ctx = ctx || new AudioContext(); ctx.resume(); }
 };
 // The microphone is on for one board, from one press of the button until off, a
 // board switch or a restart, whoever caused it. `mic` is that permission: anything that finds
 // another one there has been overtaken and must not send or keep sound.
 const MIC_NOTE = $("snd").textContent, MIC_QUEUE = 32;  // 2 s, while a request is held up
 let mic = null;
-function micOff(why = MIC_NOTE) {
-  if (!mic) return;
-  const { to, id, stream, ctx: c, on } = mic;
-  mic = null;
+function hangUp({ stream, ctx: c }) {
   for (const t of stream?.getTracks() || []) t.stop();
   c?.close();
+}
+function micOff(why = MIC_NOTE) {
+  if (!mic) return;
+  const mine = mic, { to, id, on } = mine;
+  mic = null;
+  hangUp(mine);
   queues[to] = queues[to].filter(o => o.op !== "mic");
   if (on) send({ op: "mic_host", id, on: false }, to);
   $("mic").setAttribute("aria-pressed", false);
@@ -337,27 +344,28 @@ $("mic").onclick = async () => {
   const mine = mic = { to: board, id: ++presses, stream: null, ctx: null, on: false };
   $("mic").setAttribute("aria-pressed", true);
   $("snd").textContent = "Waiting for permission to use your microphone.";
-  let stream;
+  // Each part is kept in `mine` as soon as it exists, so that a later one that
+  // fails, or an end meanwhile, gives all of them back.
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+    mine.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+    if (mic !== mine) { hangUp(mine); return; }
+    const c = mine.ctx = new AudioContext({ sampleRate: 16000 }), p = c.createScriptProcessor(1024, 1, 1);
+    p.onaudioprocess = e => {
+      if (mic !== mine) return;
+      const f = e.inputBuffer.getChannelData(0), v = new DataView(new ArrayBuffer(f.length * 2));
+      f.forEach((s, i) => v.setInt16(i * 2, Math.max(-1, Math.min(1, s)) * 32767, true));
+      const q = queues[mine.to], said = q.filter(o => o.op === "mic");
+      if (said.length >= MIC_QUEUE) q.splice(q.indexOf(said[0]), 1);
+      q.push({ op: "mic", id: mine.id, pcm: btoa(String.fromCharCode(...new Uint8Array(v.buffer))) });
+    };
+    c.createMediaStreamSource(mine.stream).connect(p);
+    p.connect(c.destination);
   } catch (e) {
     if (mic === mine) micOff("Microphone not available: " + e.message);
     return;
   }
-  if (mic !== mine) { for (const t of stream.getTracks()) t.stop(); return; }
-  const c = new AudioContext({ sampleRate: 16000 }), p = c.createScriptProcessor(1024, 1, 1);
-  Object.assign(mine, { stream, ctx: c, on: true });
+  mine.on = true;
   send({ op: "mic_host", id: mine.id, on: true }, mine.to);
-  p.onaudioprocess = e => {
-    if (mic !== mine) return;
-    const f = e.inputBuffer.getChannelData(0), v = new DataView(new ArrayBuffer(f.length * 2));
-    f.forEach((s, i) => v.setInt16(i * 2, Math.max(-1, Math.min(1, s)) * 32767, true));
-    const q = queues[mine.to], said = q.filter(o => o.op === "mic");
-    if (said.length >= MIC_QUEUE) q.splice(q.indexOf(said[0]), 1);
-    q.push({ op: "mic", id: mine.id, pcm: btoa(String.fromCharCode(...new Uint8Array(v.buffer))) });
-  };
-  c.createMediaStreamSource(stream).connect(p);
-  p.connect(c.destination);
   $("snd").textContent = "Your microphone is on, for " + mine.to + " only.";
 };
 function start(node, seconds, gap) {
