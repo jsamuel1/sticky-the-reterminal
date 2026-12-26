@@ -53,7 +53,7 @@ dd { margin: 0; text-align: right; }
     </section>
     <section>
       <h2>Relay</h2>
-      <form class="row" id="verb"><input type="text" name="v" aria-label="Verb" placeholder="status, page settings, voice 2, sleep" style="flex:1"><button>Send</button></form>
+      <form class="row" id="verb"><input type="text" name="v" aria-label="Verb" placeholder="status, page settings, voice 2, sleep" style="flex:1"><button id="say">Send</button></form>
       <p class="note" id="reply">The device asks for messages every 5 s.</p>
     </section>
     <section><h2>Log</h2><pre id="log" tabindex="0" aria-label="Device log"></pre></section>
@@ -86,18 +86,24 @@ const INPUTS = [  // key, label, min, max, step, capability
   ["accel_y_g", "Tilt y", -1, 1, .1, "imu"], ["accel_z_g", "Tilt z", -1, 1, .1, "imu"], ["sd_present", "SD card", 0, 1, 1, "sd"]];
 const FAULTS = ["i2c_timeout", "i2c_nack", "i2s_read_timeout", "i2s_read_stall", "nvs_write", "alloc"];
 let board = BOARDS.includes(location.hash.slice(1)) ? location.hash.slice(1) : BOARDS[0];
-let since = 0, busy = false, boot = "", view = 0, sound = false;
+let since = 0, busy = false, view = 0, sound = false;
 let ctx = null, playAt = 0, note = null;
 
 // Input is only for the device whose controls and picture are on screen. `live`
 // is that one boot of one board, null until it has answered. `frame` is the tag
 // of the picture on the glass, "" until this boot has one there.
-let live = null, frame = "", painting = null, painted = 0, shots = 0;
+// `seen` is the boot the newest answer was about, "" until there is one: every
+// action carries it, and serve.py refuses one made for a boot that has ended.
+let seen = "", live = null, frame = "", painting = null, painted = 0, shots = 0;
 function setLive(device) {
   live = device;
   painting = null;
   for (const id of ["buttons", "inputs", "glass"]) $(id).inert = !live;
   for (const id of ["link", "fixture", "fault", "arm", "clear"]) $(id).disabled = !live;
+}
+function sees(boot) {
+  seen = boot;
+  for (const id of ["say", "mic"]) $(id).disabled = !seen;
 }
 
 // An action belongs to the board it was made on, and carries the time it was
@@ -105,8 +111,8 @@ function setLive(device) {
 const clock = () => performance.timeOrigin + performance.now();
 const queues = Object.fromEntries(BOARDS.map(b => [b, []]));
 const send = (op, to = board) => {
-  if (acts(op)) doubt = "";
-  queues[to].push({ at: clock(), ...op });
+  if (!ends(op) && !op.move) doubt = "";
+  queues[to].push({ at: clock(), boot: seen, ...op });
   tick();
 };
 const control = op => { if (live) send(op); };
@@ -156,7 +162,8 @@ function fresh() {
   letGo();
   micOff("Your microphone is off again: the device changed.");
   setLive(null);
-  boot = frame = doubt = "";
+  sees("");
+  frame = doubt = "";
   note = null;
   resync = false;
   glass.width = glass.width;  // clears it
@@ -270,7 +277,7 @@ glass.onpointerdown = e => {
 glass.onpointermove = e => {
   if (finger?.pointer !== e.pointerId) return;
   Object.assign(finger, point(e));
-  send({ op: "touch", id: finger.id, down: true, x: finger.x, y: finger.y }, finger.to);
+  send({ op: "touch", id: finger.id, down: true, move: true, x: finger.x, y: finger.y }, finger.to);
 };
 glass.onpointerup = glass.onpointercancel = e => {
   if (finger?.pointer !== e.pointerId) return;
@@ -282,7 +289,7 @@ glass.onpointerup = glass.onpointercancel = e => {
 $("verb").onsubmit = e => {
   e.preventDefault();
   const text = e.target.v.value.trim();
-  if (text) { send({ op: "verb", text }); $("reply").textContent = "Sent. " + REPLY; }
+  if (text && seen) { send({ op: "verb", text }); $("reply").textContent = "Sent. " + REPLY; }
 };
 function showLink(up) {
   $("link").setAttribute("aria-pressed", up);
@@ -300,7 +307,7 @@ $("clear").onclick = () => control({ op: "clear_faults" });
 $("reboot").onclick = () => { fresh(); send({ op: "reboot" }); };
 $("wipe").onclick = () => { fresh(); send({ op: "reboot", wipe: true }); };
 $("pair").onclick = () => { fresh(); send({ op: "reboot", pair: true }); };
-$("wake").onclick = () => send({ op: "wake", by: "ok" });
+$("wake").onclick = () => { if (seen) send({ op: "wake", by: "ok" }); };
 
 // ---- sound: opt-in both ways ----
 $("play").onclick = () => {
@@ -309,7 +316,7 @@ $("play").onclick = () => {
   if (sound) { ctx = ctx || new AudioContext(); ctx.resume(); }
 };
 // The microphone is on for one board, from one press of the button until off, a
-// board switch or a restart. `mic` is that permission: anything that finds
+// board switch or a restart, whoever caused it. `mic` is that permission: anything that finds
 // another one there has been overtaken and must not send or keep sound.
 const MIC_NOTE = $("snd").textContent, MIC_QUEUE = 32;  // 2 s, while a request is held up
 let mic = null;
@@ -326,6 +333,7 @@ function micOff(why = MIC_NOTE) {
 }
 $("mic").onclick = async () => {
   if (mic) { micOff(); return; }
+  if (!seen) return;
   const mine = mic = { to: board, id: ++presses, stream: null, ctx: null, on: false };
   $("mic").setAttribute("aria-pressed", true);
   $("snd").textContent = "Waiting for permission to use your microphone.";
@@ -346,7 +354,7 @@ $("mic").onclick = async () => {
     f.forEach((s, i) => v.setInt16(i * 2, Math.max(-1, Math.min(1, s)) * 32767, true));
     const q = queues[mine.to], said = q.filter(o => o.op === "mic");
     if (said.length >= MIC_QUEUE) q.splice(q.indexOf(said[0]), 1);
-    q.push({ op: "mic", pcm: btoa(String.fromCharCode(...new Uint8Array(v.buffer))) });
+    q.push({ op: "mic", id: mine.id, pcm: btoa(String.fromCharCode(...new Uint8Array(v.buffer))) });
   };
   c.createMediaStreamSource(stream).connect(p);
   p.connect(c.destination);
@@ -400,12 +408,21 @@ async function tick() {
     const d = await exchange(to, { page: PAGE, request: ++sent, board: to, view: to === board, now: clock(), since, frame, sound, ops,
       holding: holding(to), lost: lost.get(to) });
     if (!d || mine !== view || to !== board) return;
+    if (d.refused) {
+      doubt = d.refused;
+      if (ops.some(o => o.op === "verb")) $("reply").textContent = REPLY;
+    }
     $("error").textContent = d.error || doubt;
     since = d.seq;
+    if (seen && d.boot !== seen) {  // it restarted: by itself, or from another tab
+      letGo();
+      micOff("Your microphone is off again: the device restarted.");
+      setLive(null);
+    }
+    sees(d.boot);
     if (listening && listening === mic && !d.mic_on) micOff("Your microphone is off again: the device stopped listening.");
-    if (d.boot !== boot) {
-      if (live) { letGo(); setLive(null); }
-      if (d.state) { boot = d.boot; if (d.frame !== frame) frame = ""; setup(d); }
+    if (!live) {
+      if (d.state) { if (d.frame !== frame) frame = ""; setup(d); }
     } else if (resync && d.state && !queues[board].length) showWorld(d);
     if (d.state) $("armed").textContent = d.state.faults.length ? "Armed: " + d.state.faults.join(", ") : "No faults armed.";
     if (live && d.frame) paint(d);
@@ -434,6 +451,7 @@ async function tick() {
 }
 show();
 setLive(null);
+sees("");
 setInterval(tick, 150);
 tick();
 </script>

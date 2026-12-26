@@ -34,19 +34,26 @@ class Server(Scenario):
         self.port = srv.server_address[1]
         self.page_ms = 1_800_000_000_000.0
         self.holding: dict[tuple, dict] = {}
+        self.seen: dict[tuple, str] = {}
 
     def session(self, board: str, pair: bool = False, inspect: bool = True) -> serve.Session:
         """`inspect`: with a backend that keeps recordings, unlike the viewer's own."""
         s = self.sessions[board] = serve.Session(board, fresh=not pair, **({"backend": Backend} if inspect else {}))
         s.boot(wipe=not pair, pair=pair)
+        for known in (self.holding, self.seen):  # new pages with it
+            for k in [k for k in known if k[0] == board]:
+                del known[k]
         self.addCleanup(lambda: s.dev.close())
         s.dev.boot()
         s.advance(4000)
         return s
 
     def post(self, board: str, *ops, page: str = "a", **kw) -> dict:
-        """One request, saying what the page holds after `ops`, as the page does."""
+        """One request, saying what the page holds after `ops`, and with each the
+        boot that this page last heard of, as the page does."""
         holding = self.holding.setdefault((board, page), {})
+        seen = self.seen.setdefault((board, page), self.sessions[board].boot_id())
+        ops = tuple({"boot": seen, **o} for o in ops)
         for o in ops:
             name = {"touch": "touch", "mic_host": "mic"}.get(o["op"], o.get("name"))
             if o.get("down") or o.get("on"):
@@ -62,9 +69,10 @@ class Server(Scenario):
         out = json.loads(r.read())
         c.close()
         self.assertEqual(r.status, 200, out)
+        self.seen[board, page] = out.get("boot", seen)
         return out
 
-    def at(self, ms: float, **op) -> dict:
+    def at(self, ms: float, /, **op) -> dict:
         """An action made `ms` after the last one."""
         self.page_ms += ms
         return {"at": self.page_ms, **op}
@@ -115,10 +123,10 @@ class Server(Scenario):
         s = self.session("fnk0104s")
         self.post("fnk0104s", self.at(0, op="button", name="ok", down=True), self.at(0, op="mic_host", on=True))
         s.step()
-        self.assertTrue(s.following())
+        self.assertEqual(s.owner(), "a")
         s.pages["a"].seen -= serve.GONE_S
         s.step()
-        self.assertFalse(s.following())
+        self.assertIsNone(s.owner())
         self.assertFalse(self.post("fnk0104s")["mic_on"])
 
     def test_a_release_that_got_lost_ends_the_press_when_it_was_made(self):
@@ -136,7 +144,7 @@ class Server(Scenario):
                         self.post(b, up)
                     self.page_ms += 3000
                     self.post(b, holding={}, lost=up["at"])
-                    self.assertFalse(s.following())
+                    self.assertIsNone(s.owner())
                     self.assertAlmostEqual(s.dev.t_us - t0, 80e3, delta=1e3)
                     s.advance(4000)
                     self.assertEqual(s.dev.backend.media, [], "a click was taken for push-to-talk")
@@ -151,7 +159,7 @@ class Server(Scenario):
                         self.post(b, up)
                     self.page_ms += 3000
                     self.post(b, holding={}, lost=up["at"])
-                    self.assertFalse(s.following())
+                    self.assertIsNone(s.owner())
                     s.advance(4000)
                     self.assertEqual(str(s.dev.backend.events).count("button_id=a "), 1, s.dev.backend.events)
 
@@ -161,13 +169,13 @@ class Server(Scenario):
         lost = self.at(80)["at"]
         self.page_ms += 500
         self.post("fnk0104s", holding={"ok": 2}, lost=lost)  # press 2 went missing too
-        self.assertFalse(s.following())
+        self.assertIsNone(s.owner())
         self.post("fnk0104s", self.at(80, op="button", name="ok", id=2, down=False))
         s.advance(4000)
         self.assertEqual(s.dev.backend.media, [])
 
     def test_microphone_off_that_got_lost_still_ends_it(self):
-        pcm = {"op": "mic", "pcm": base64.b64encode(tone(1000, 0.1).tobytes()).decode()}
+        pcm = {"op": "mic", "id": 1, "pcm": base64.b64encode(tone(1000, 0.1).tobytes()).decode()}
         for b in BOARDS:
             for arrived in (False, True):
                 with self.subTest(board=b, arrived=arrived):
@@ -178,7 +186,7 @@ class Server(Scenario):
                         self.post(b, off)
                     self.page_ms += 300
                     self.assertFalse(self.post(b, pcm, holding={}, lost=off["at"])["mic_on"])
-                    self.assertFalse(s.following())
+                    self.assertIsNone(s.owner())
                     s.dev.invoke("voice 1")
                     self.assertAlmostEqual(dominant_hz(read_wav(s.dev.backend.media[-1])[1]), 440, delta=2)
 
@@ -195,6 +203,112 @@ class Server(Scenario):
         s.step()
         self.assertEqual(s.held, {})
         self.assertEqual(list(s.pages), ["b"])
+
+    def test_only_the_page_that_presses_moves_the_time(self):
+        """An 80 ms press whose release is late. Meanwhile another tab polls, moves
+        a slider and sends news of a lost release of its own; its clock is not
+        this page's. A press held on purpose is still a long one."""
+        for b in BOARDS:
+            for others in (False, True):
+                for held_ms, spoken in ((80, 0), (1500, 1)):
+                    with self.subTest(board=b, others=others, held_ms=held_ms):
+                        s = self.session(b, pair=True)
+                        ok = {"op": "button", "name": "ok", "id": 1}
+
+                        def other(ms):
+                            if others:
+                                now = self.page_ms + ms
+                                self.post(b, page="b", now=now)
+                                self.post(b, {"at": now, "op": "set", "inputs": {"battery_mv": 3700}}, page="b", now=now, lost=now)
+                                self.post(b, page="c", now=5.0)
+                        other(-50)
+                        self.post(b, self.at(0, down=True, **ok))
+                        t0 = s.dev.t_us
+                        other(1000)
+                        for _ in range(held_ms // 100):
+                            self.page_ms += 100
+                            self.post(b)
+                            other(1000)
+                        self.assertAlmostEqual(s.dev.t_us - t0, held_ms // 100 * 100e3, delta=1e3)
+                        self.post(b, self.at(held_ms % 100, down=False, **ok))
+                        self.assertAlmostEqual(s.dev.t_us - t0, held_ms * 1e3, delta=1e3)
+                        s.advance(8000)
+                        # Only a long press talks, except on the reTerminal, whose AI button always does.
+                        self.assertEqual(s.dev.backend.uploads, spoken if b in COLOUR else 1)
+
+    def test_only_one_page_presses_at_a_time(self):
+        b = "amoled18"
+        s = self.session(b)
+        contenders = [{"op": "button", "name": "ok"}, {"op": "touch", "x": 5, "y": 5}, {"op": "button", "name": "pwr", "ms": 80}]
+        for mine in ({"op": "button", "name": "ok"}, {"op": "touch", "x": 9, "y": 9}, {"op": "mic_host"}):
+            down = {"on": True} if mine["op"] == "mic_host" else {"down": True}
+            up = dict.fromkeys(down, False)
+            with self.subTest(held=mine):
+                self.assertEqual(self.post(b, self.at(0, id=1, **mine, **down))["refused"], "")
+                before = dict(s.held)
+                for i, other in enumerate(contenders):
+                    self.assertEqual(self.post(b, self.at(0, id=i, **other, down=True), page="b")["refused"], serve.TAKEN)
+                    self.assertEqual(s.held, before)
+                out = self.post(b, self.at(0, op="mic_host", id=8, on=True), page="b")
+                self.assertEqual((out["refused"], out["mic_on"], s.held), (serve.TAKEN, False, before))
+                self.post(b, self.at(0, id=1, **mine, **up))
+                self.assertEqual(s.held, {})
+                # The refused finger is still down on that page's glass: too late.
+                self.post(b, self.at(0, op="touch", id=1, down=True, move=True, x=6, y=6), page="b")
+                self.assertEqual(s.held, {})
+                self.assertEqual(self.post(b, self.at(0, op="touch", id=9, down=True, x=6, y=6), page="b")["refused"], "")
+                self.assertEqual(s.owner(), "b")
+                self.post(b, self.at(0, op="touch", id=9, down=False, x=6, y=6), page="b")
+                self.assertEqual(s.held, {})
+
+    EVERY = ({"op": "set", "inputs": {"battery_mv": 3660}}, {"op": "link", "up": False}, {"op": "fault", "name": "nvs_write", "count": -1},
+             {"op": "mic_fixture", "tone": 0}, {"op": "verb", "text": "status"}, {"op": "touch", "id": 1, "down": True, "x": 5, "y": 5},
+             {"op": "button", "name": "ok", "id": 2, "down": True}, {"op": "mic_host", "id": 3, "on": True})
+
+    def untouched(self, s):
+        self.assertEqual((s.held, s.fixture, s.dev.link, s.dev.backend.inbox), ({}, 440, True, []))
+        state = s.dev.state()
+        self.assertEqual(state["faults"], [])
+        self.assertNotEqual(state["inputs"]["battery_mv"], 3660)
+
+    def test_an_action_does_nothing_to_a_later_boot(self):
+        for b in BOARDS:
+            with self.subTest(board=b):
+                s = self.session(b, pair=True)
+                self.post(b)
+                self.post(b, self.at(0, op="reboot"), page="b")
+                s.dev.boot()
+                old = self.seen[b, "a"]
+                for op in ({"op": "clear_faults"}, {"op": "wake"}, {"op": "button", "name": "pwr", "ms": 80, "down": False}, *self.EVERY):
+                    self.assertEqual(self.post(b, self.at(0, boot=old, **op))["refused"], serve.STALE, op)
+                    self.assertEqual(self.post(b, self.at(0, **{**op, "boot": ""}))["refused"], serve.STALE, op)
+                self.untouched(s)
+                # Having seen the new boot, the same page can do all of it,
+                for op in self.EVERY:
+                    self.assertEqual(self.post(b, self.at(0, **op))["refused"], "", op)
+                self.assertEqual(set(s.held), {"touch", "ok", "mic"})
+                self.assertEqual(s.dev.state()["inputs"]["battery_mv"], 3660)
+                # and a restart is for whatever is there.
+                self.assertEqual(self.post(b, self.at(0, op="reboot", boot=old))["refused"], "")
+                self.assertNotEqual(self.seen[b, "a"], old)
+
+    def test_a_restart_inside_a_batch_stops_the_rest_of_it(self):
+        def by_page(s, b):
+            return [self.at(0, op="reboot")]
+
+        def by_firmware(s, b):  # provisioning ends in a restart, in the time before the next action
+            s.dev.console(json.dumps({"config": {"name": "x"}}))
+            return [self.at(0, op="touch", id=7, down=True, x=1, y=1),
+                    self.at(5000, op="touch", id=7, down=True, move=True, x=2, y=2)]
+        for b in BOARDS:
+            for restart in (by_page, by_firmware):
+                with self.subTest(board=b, restart=restart.__name__):
+                    s = self.session(b, pair=True)
+                    n = s.boots
+                    out = self.post(b, *restart(s, b), *[self.at(0, **op) for op in self.EVERY])
+                    self.assertEqual((s.boots, out["refused"]), (n + 1, serve.STALE))
+                    s.dev.boot()
+                    self.untouched(s)
 
     def test_a_request_the_page_gave_up_on_changes_nothing_later(self):
         s = self.session("fnk0104s")
@@ -217,7 +331,7 @@ class Server(Scenario):
             if isinstance(x, (list, tuple, set)):
                 return sum(kept(v, seen) for v in x)
             return kept(vars(x), seen) if type(x).__module__ in ("vdev", "serve") else 0
-        pcm = {"op": "mic", "pcm": base64.b64encode(tone(1000, 0.1).tobytes()).decode()}
+        pcm = {"op": "mic", "id": 1, "pcm": base64.b64encode(tone(1000, 0.1).tobytes()).decode()}
         for b in BOARDS:
             with self.subTest(board=b):
                 s = self.session(b, pair=True, inspect=False)
@@ -275,7 +389,7 @@ class Server(Scenario):
                     while len(s.dev.backend.media) == n:
                         self.page_ms += 100
                         self.post(b, *each)
-                        if not s.following():
+                        if not s.owner():
                             s.advance(100)
                     s.advance(8000)
                     return dominant_hz(read_wav(s.dev.backend.media[-1])[1])
@@ -289,6 +403,75 @@ class Server(Scenario):
                 self.assertFalse(self.post(b, self.at(0, op="reboot"), pcm)["mic_on"])
                 s.dev.boot()
                 self.assertAlmostEqual(record(pcm), 440, delta=2)
+
+    def test_permission_to_listen_ends_with_the_boot_it_was_given_to(self):
+        def sleep(s):
+            s.dev.backend.send("sleep 600")
+            for _ in range(200):
+                self.page_ms += 100
+                self.post(s.board, sound_of(1))
+                if s.dev.asleep:
+                    break
+            self.assertIsNotNone(s.dev.asleep)
+            self.assertFalse(self.post(s.board)["mic_on"], "asleep")
+
+        def timer_wake(s):
+            sleep(s)
+            s.slept -= 600
+            s.step()
+
+        def button_wake(s):
+            sleep(s)
+            self.post(s.board, self.at(0, op="wake", by="ok"), page="b")
+
+        def firmware_restart(s):
+            s.dev.console(json.dumps({"config": {"name": "x"}}))
+            self.page_ms += 5000
+            self.post(s.board, sound_of(1))
+
+        def another_tab(s):
+            self.post(s.board, self.at(0, op="reboot"), page="b")
+
+        def death(s):
+            s.dev.proc.kill()
+            s.dev.proc.wait()
+            self.page_ms += 100
+            self.assertFalse(self.post(s.board, sound_of(1))["mic_on"])
+            self.post(s.board, self.at(0, op="reboot"), page="b")
+
+        def sound_of(n):
+            return {"op": "mic", "id": n, "pcm": base64.b64encode(tone(1000, 0.1).tobytes()).decode()}
+
+        def heard(s, *each) -> float:
+            n = len(s.dev.backend.media)
+            s.dev.backend.send("voice 1")
+            while len(s.dev.backend.media) == n:
+                self.page_ms += 100
+                self.post(s.board, *each)
+                if not s.owner():
+                    s.advance(100)
+            s.advance(8000)
+            return dominant_hz(read_wav(s.dev.backend.media[-1])[1])
+        for b in BOARDS:
+            for end in (timer_wake, button_wake, firmware_restart, another_tab, death):
+                with self.subTest(board=b, end=end.__name__):
+                    s = self.session(b, pair=True)
+                    self.assertTrue(self.post(b, self.at(0, op="mic_host", id=1, on=True), sound_of(1))["mic_on"])
+                    old = self.seen[b, "a"]
+                    end(s)
+                    s.dev.boot()
+                    self.assertNotEqual(s.boot_id(), old)
+                    self.assertFalse(self.post(b, sound_of(1))["mic_on"])
+                    with self.assertRaises(serve.VdevError):
+                        s.dev.mic_live(b"\0\0")
+                    # The browser's permission can come late, for the boot that was asked.
+                    out = self.post(b, self.at(0, op="mic_host", id=2, on=True, boot=old), sound_of(2))
+                    self.assertEqual((out["mic_on"], out["refused"]), (False, serve.STALE))
+                    self.assertAlmostEqual(heard(s, sound_of(1), sound_of(2)), 440, delta=2)
+                    # Asked again, it listens to that permission's sound and no other.
+                    self.assertTrue(self.post(b, self.at(0, op="mic_host", id=3, on=True))["mic_on"])
+                    self.assertEqual(heard(s, sound_of(1)), 0)
+                    self.assertAlmostEqual(heard(s, sound_of(3)), 1000, delta=30)
 
     def test_power_cycle_keeps_the_room_and_its_clock(self):
         for b in ("reterminal", "amoled18"):
@@ -341,6 +524,20 @@ class Server(Scenario):
         s.dev.console(json.dumps({"config": {"name": "x"}}))
         self.post("fnk0104s")
         self.assertEqual(self.post("fnk0104s", sound=True)["pcm"], "")
+
+    def test_every_tab_that_listens_hears_all_of_it(self):
+        s = self.session("fnk0104s", pair=True)
+        heard = {"a": b"", "b": b""}
+        for page in heard:
+            self.post("fnk0104s", page=page, sound=True)
+        s.dev.backend.send("say hello")
+        for i in range(80):
+            s.advance(100)
+            self.post("fnk0104s", page="c")
+            for page in ("a", "b") if i % 3 else ("b",):
+                heard[page] += base64.b64decode(self.post("fnk0104s", page=page, sound=True)["pcm"])
+        self.assertGreater(len(heard["a"]), 1000)
+        self.assertEqual(heard["a"], heard["b"])
 
 
 class Page(unittest.TestCase):

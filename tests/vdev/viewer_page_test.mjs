@@ -80,11 +80,15 @@ const kinds = body => body.ops.map(o => o.op);
 
 test("an action goes to the board it was made on, though a poll was in flight", async () => {
   const p = open();
-  p.verb("page settings");           // the first poll is still held
+  await p.answer();
+  p.world.tick();                    // held
+  p.verb("page settings");
   p.board("fnk0104s");
-  p.verb("status");
   assert.deepEqual((await p.answer()).ops, []);
-  const left = await p.answer(), shown = await p.answer();
+  const left = await p.answer();
+  await p.poll();
+  p.verb("status");
+  const shown = await p.answer();
   assert.deepEqual([left.board, left.view, left.ops.map(o => o.text)], ["reterminal", false, ["page settings"]]);
   assert.deepEqual([shown.board, shown.view, shown.ops.map(o => o.text)], ["fnk0104s", true, ["status"]]);
 });
@@ -408,6 +412,101 @@ test("a picture the device has already taken back does not land late", async () 
   await p.poll({ frame: "home" });
   p.images.at(-1).onload();
   assert.equal(p.get("glass").shows, "home");
+});
+
+// ---- the device restarts, and this page did not ask for it ----
+test("every action names the boot it was made for", async () => {
+  const p = open();
+  p.boots.reterminal = "one";
+  p.verb("status");                  // nothing is known of the device yet
+  p.get("mic").onclick();
+  assert.deepEqual([p.get("say").disabled, p.get("mic").disabled, p.permissions.length], [true, true, 0]);
+  assert.deepEqual((await p.answer()).ops, []);
+  assert.deepEqual([p.get("say").disabled, p.get("mic").disabled, p.requests.length], [false, false, 0]);
+  p.world.tick();                    // held, while the device restarts
+  const battery = p.get("inputs").children[0].children[0];
+  battery.oninput();
+  p.get("link").onclick();
+  p.get("arm").onclick();
+  p.get("clear").onclick();
+  p.get("fixture").onchange({ target: { value: "0" } });
+  p.verb("status");
+  p.get("wake").onclick();
+  p.finger("down", 1, 1);
+  p.finger("move", 2, 2);
+  p.button(1).onpointerdown({ pointerId: 2 });
+  p.boots.reterminal = "two";
+  await p.answer();                  // now the page knows
+  const { ops } = await p.answer({ refused: "too late" });
+  assert.deepEqual(ops.map(o => [o.op, o.boot]), ["set", "link", "fault", "clear_faults", "mic_fixture", "verb", "wake", "touch", "touch", "button", "touch", "button"].map(op => [op, "one"]));
+  assert.deepEqual(ops.filter(o => o.op === "touch").map(o => [o.down, o.move]), [[true, undefined], [true, true], [false, undefined]]);
+  assert.equal(p.get("error").textContent, "too late");
+  assert.doesNotMatch(p.get("reply").textContent, /Sent/);
+  assert.deepEqual((await p.poll()).ops, []);
+  assert.equal(p.get("error").textContent, "too late");
+  p.verb("status");
+  assert.deepEqual((await p.answer()).ops.map(o => [o.op, o.boot]), [["verb", "two"]]);
+  assert.equal(p.get("error").textContent, "");
+});
+
+test("a refused press is explained until the next action", async () => {
+  const p = open();
+  await p.answer();
+  p.finger("down", 1, 1);
+  await p.answer({ refused: "taken" });
+  p.finger("move", 2, 2);
+  await p.answer();
+  p.finger("up", 2, 2);
+  await p.answer();
+  assert.equal(p.get("error").textContent, "taken");
+  p.finger("down", 1, 1);
+  await p.answer();
+  assert.equal(p.get("error").textContent, "");
+});
+
+test("a restart nobody here asked for ends the microphone, given or being asked for", async () => {
+  // Whatever the answer says about it, and also while the new boot has no picture yet.
+  for (const news of [{ mic_on: true }, { mic_on: false }, { mic_on: true, state: null, asleep: null }]) {
+    const p = open();
+    const s = await listening(p);
+    await p.answer({ mic_on: true });
+    p.say();
+    p.boots.reterminal = 2;
+    const said = await p.poll(news);
+    assert.deepEqual(said.ops.map(o => [o.op, o.id]), [["mic", said.holding.mic]]);
+    assert.deepEqual([s.t.stopped, p.get("mic").getAttribute("aria-pressed")], [true, "false"]);
+    assert.match(p.get("snd").textContent, /restarted/);
+    p.say();
+    assert.ok(!(await p.answer()).ops.some(o => o.op === "mic" || o.on));
+    // Asking again works, for the new boot.
+    p.get("mic").onclick();
+    p.permissions.shift().yes(p.stream());
+    await settle();
+    assert.deepEqual((await p.answer({ mic_on: true })).ops.map(o => [o.op, o.on, o.boot]), [["mic_host", true, 2]]);
+    assert.equal(p.get("mic").getAttribute("aria-pressed"), "true");
+  }
+  for (const late of ["yes", "no"]) {
+    const p = open();
+    await p.answer();
+    p.get("mic").onclick();
+    p.boots.reterminal = 2;
+    await p.poll();
+    const s = p.stream();
+    p.permissions.shift()[late](late === "yes" ? s : new Error("denied"));
+    await settle();
+    assert.deepEqual([s.t.stopped, p.sources.length, p.requests.length], [late === "yes", 0, 0]);
+    assert.match(p.get("snd").textContent, /restarted/);
+  }
+  // Permission that beats the news of the restart names the boot it was asked for.
+  const p = open();
+  await p.answer();
+  p.world.tick();
+  p.get("mic").onclick();
+  p.permissions.shift().yes(p.stream());
+  await settle();
+  p.boots.reterminal = 2;
+  await p.answer();
+  assert.deepEqual((await p.answer()).ops.map(o => [o.on, o.boot]), [[true, 1], [false, 1]]);
 });
 
 // ---- what a long session holds ----

@@ -12,7 +12,10 @@ on a real board.
 
 ## Run it
 
-Needs Linux, a C++20 compiler, CMake 3.18+ and Python 3.10+. No ESP-IDF.
+Needs Linux with glibc 2.33 or later (Debian 12, Ubuntu 22.04, Amazon Linux
+2023), a C++20 compiler, CMake 3.18+ and Python 3.10+. No ESP-IDF. The build
+fails with an older glibc or with musl, because the memory report uses
+`mallinfo2`.
 With Node 20+ the suite also tests the browser page's script.
 
 ```sh
@@ -34,8 +37,16 @@ device sound here** and **Use my microphone** are off until you turn them on.
   again. Anything else you did is reported as uncertain, for you to repeat.
 - The controls are dimmed, and do nothing, until the device on screen has
   answered. The glass waits for its own first picture too.
-- Your microphone works for one board. It turns off when you switch board or
-  restart the device, and nothing already recorded is used after that.
+- An action works only on the boot you were looking at. If the device has
+  restarted since, by itself or from another tab, the action is refused and the
+  page says so. **Power cycle**, **Factory state** and **Paired state** always
+  work.
+- Several tabs can show one device. While one of them holds a button, a finger or
+  the microphone, device time follows that tab alone and the others cannot press.
+  They can still move sliders, send verbs and restart the device.
+- Your microphone works for one board, until that board next sleeps or restarts,
+  whatever the cause. It also turns off when you switch board. Nothing already
+  recorded is used after that, and only you can turn it on again.
 - The viewer keeps no recordings. A voice message goes to the in-memory backend,
   which drops it. The last 600 log lines and the last 20 requests, replies and
   events stay in memory until you stop the server. A device in a Python script

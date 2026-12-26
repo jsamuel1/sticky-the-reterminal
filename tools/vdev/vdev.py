@@ -166,7 +166,6 @@ class Device:
         self.networks: list[dict] = []
         self.link = True
         self._mic: dict | None = None         # the fixture playing into the microphone
-        self._mic_host = False
         self.log_level = 3 if log else 0
         self.events: list[dict] = []
         self.resets: list[dict] = []
@@ -202,8 +201,6 @@ class Device:
             self._cmd("log", level=self.log_level)
         if self._mic:
             self._cmd("mic", **self._mic)
-        if self._mic_host:
-            self._cmd("mic", host=True)
 
     def _read(self) -> dict:
         line = self.proc.stdout.readline()
@@ -525,8 +522,8 @@ class Device:
         pathlib.Path(path).write_bytes(png(w, h, rgb))
 
     # -- audio -------------------------------------------------------------------------
-    # What the microphone hears belongs to the room, so it outlasts a reset. A
-    # fixture starts again from its first sample then.
+    # A fixture is part of the room, so it outlasts a reset, and starts again from
+    # its first sample then. The host microphone does not: it is off after one.
     def mic_wav(self, path: str | os.PathLike, loop: bool = False):
         self._cmd("mic", path=str(path), loop=loop)
         self._mic = {"path": str(path), "loop": loop}
@@ -542,11 +539,9 @@ class Device:
         self._mic = None
 
     def mic_host(self, on: bool):
-        """Listen to mic_live() instead of the fixture. Either way, what was
-        waiting to be heard is thrown away."""
-        self._mic_host = on  # a sleeping or dead device hears it at its next start
-        if self.asleep is None and self.proc.poll() is None:
-            self._cmd("mic", host=on)
+        """Listen to mic_live() instead of the fixture, until off or the end of
+        this boot. Either way, what was waiting to be heard is thrown away."""
+        self._cmd("mic", host=on)
 
     def mic_live(self, pcm: bytes):
         """More 16 kHz s16le from the host microphone; an error while it is off."""
