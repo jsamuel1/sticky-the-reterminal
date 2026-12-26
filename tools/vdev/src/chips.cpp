@@ -2,7 +2,9 @@
 //
 // Every model answers the registers the shipped driver reads, from the
 // scenario inputs. Any other register is plain storage that starts at 0.
+#include <algorithm>
 #include <cmath>
+#include <deque>
 
 #include "cJSON.h"
 #include "pin_config.h"
@@ -43,18 +45,63 @@ struct Regs : vdev::I2cChip {
 };
 
 // ---- touch ------------------------------------------------------------------
-struct { bool down = false; int x = 0, y = 0; } g_finger;
-// Polls the controller still leaves unanswered. The shipped drivers drop a
+// The driver polls, and knows only what its last good read told it. Each press
+// has to begin and end for the driver by itself, so a finger that lands before
+// the driver is done with the one before waits. It keeps its length, and the pause
+// before it: the reTerminal's driver does not look while it beeps for a tap.
+struct Finger { bool down = false; int x = 0, y = 0; };
+struct Edge { int64_t at; bool lands; Finger f; };
+Finger g_finger;           // on the glass now
+bool g_told = false;       // the driver's last good read showed a finger
+std::deque<Edge> g_later;  // still to come, in order
+int64_t g_late = 0;        // by how much the press on the glass runs late
+int64_t g_lifted = 0;      // when the last one ended
+constexpr int64_t kPauseUs = 200000;  // longer than any driver looks away
+// Reads the controller still leaves unanswered. The shipped drivers drop a
 // finger that was down when the bus went quiet, and do not take it for a tap.
 // The slowest of them gives up on the fourth.
 int g_silent = 0;
-bool touch_answers() { return g_silent == 0 || (--g_silent, false); }
+// On a bus that is dead for longer than this the driver has given up by itself,
+// and what happens on the glass meanwhile is lost, as it would be on the board.
+constexpr int64_t kDeadUs = 200000;
+int64_t g_heard = 0;       // when a read last got through to this model and back
+
+void touch_step() {
+    const bool dead = vdev::now_us() - g_heard > kDeadUs;
+    if (dead) { g_told = false; g_silent = 0; g_late = 0; }
+    while (!g_later.empty()) {
+        const Edge &e = g_later.front();
+        const int64_t waited = vdev::now_us() - e.at;
+        if (e.lands) {
+            const int64_t pause = std::clamp<int64_t>(g_lifted + kPauseUs - e.at, 0, g_late);
+            if (g_told || waited < pause) return;
+            g_late = dead ? 0 : waited;
+        } else if (waited < g_late || (g_late && !e.f.down && !g_told)) {
+            return;  // a press that was made to wait is not missed for it
+        }
+        if (g_finger.down && !e.f.down) g_lifted = vdev::now_us();
+        g_finger = e.f;
+        g_later.pop_front();
+#if !defined(CONFIG_TINY_BOARD_RETERMINAL)
+        vdev::drive(PIN_TOUCH_INT, g_finger.down ? 0 : 1);
+#endif
+    }
+}
+bool touch_answers() {
+    touch_step();
+    if (g_silent == 0) return true;
+    g_heard = vdev::now_us();
+    --g_silent;
+    return false;
+}
+bool tell_driver() {
+    g_heard = vdev::now_us();
+    return g_told = g_finger.down;
+}
 
 #if defined(CONFIG_TINY_BOARD_RETERMINAL)
 struct Gt911 : vdev::I2cChip {
     uint16_t ptr = 0;
-    uint8_t status = 0;
-    bool was_down = false;
     uint8_t addr;
     explicit Gt911(uint8_t a) : addr(a) { name = a == 0x14 ? "gt911" : "gt911@5d"; }
     // INT low at the reset edge selects 0x5D, high selects 0x14. The driver
@@ -65,7 +112,7 @@ struct Gt911 : vdev::I2cChip {
         if (r >= 0x8140 && r < 0x8144) return id[r - 0x8140];
         // Portrait-native digitizer, 480 x 800.
         if (r >= 0x8146 && r < 0x814A) { const uint16_t v[2] = {480, 800}; return (uint8_t)(v[(r - 0x8146) / 2] >> 8 * (r & 1)); }
-        if (r == 0x814E) return g_finger.down ? 0x81 : was_down ? 0x80 : status;
+        if (r == 0x814E) { const bool was = g_told; return tell_driver() ? 0x81 : was ? 0x80 : 0; }
         if (r >= 0x8150 && r < 0x8158) {
             // Inverse of tiny_touch's transform(): glass (x,y) in 800x480 back
             // to the sensor's portrait frame.
@@ -78,8 +125,6 @@ struct Gt911 : vdev::I2cChip {
     }
     void xfer(const uint8_t *w, size_t wn, uint8_t *r, size_t rn) override {
         if (wn >= 2) ptr = (uint16_t)(w[0] << 8 | w[1]);
-        if (wn > 2 && ptr == 0x814E) status = 0;
-        if (rn && ptr == 0x814E) { r[0] = get(ptr); was_down = g_finger.down; return; }
         for (size_t i = 0; i < rn; ++i) r[i] = get((uint16_t)(ptr + i));
     }
 };
@@ -91,7 +136,7 @@ struct Ft6336 : Regs {
     bool powered() override { return vdev::pin(PIN_TOUCH_RST) && touch_answers(); }
     uint8_t get(uint8_t r) override {
         switch (r) {
-            case 0x02: return vdev::take_fault("touch_garbage") ? 0xFF : g_finger.down ? 1 : 0;
+            case 0x02: return vdev::take_fault("touch_garbage") ? 0xFF : tell_driver() ? 1 : 0;
             case 0x03: return (uint8_t)((g_finger.down ? 0x80 : 0x40) | g_finger.x >> 8);
             case 0x04: return (uint8_t)g_finger.x;
             case 0x05: return (uint8_t)(g_finger.y >> 8);
@@ -117,7 +162,7 @@ struct Cst820 : Regs {
     uint8_t get(uint8_t r) override {
         switch (r) {
             case 0x01: return 0;  // gesture engine: not modelled
-            case 0x02: return vdev::take_fault("touch_garbage") ? 0xFF : g_finger.down ? 1 : 0;
+            case 0x02: return vdev::take_fault("touch_garbage") ? 0xFF : tell_driver() ? 1 : 0;
             case 0x03: return (uint8_t)((g_finger.down ? 0x80 : 0x40) | g_finger.x >> 8);
             case 0x04: return (uint8_t)g_finger.x;
             case 0x05: return (uint8_t)(g_finger.y >> 8);
@@ -272,11 +317,19 @@ struct Es8311 : Regs { Es8311() { name = "es8311"; } };
 
 namespace vdev {
 void touch(bool down, int x, int y, bool cut) {
-    g_finger = {down, x, y};
-    if (cut) g_silent = 4;
-#if !defined(CONFIG_TINY_BOARD_RETERMINAL)
-    drive(PIN_TOUCH_INT, down ? 0 : 1);
-#endif
+    const bool was_down = g_later.empty() ? g_finger.down : g_later.back().f.down;
+    if (cut) {
+        if (!was_down) return;
+        while (!g_later.empty()) {  // of this press only: an earlier one is behind its landing
+            const bool landing = g_later.back().lands;
+            g_later.pop_back();
+            if (landing) return;  // it never got to the glass
+        }
+        if (g_told) g_silent = 4;
+    }
+    g_later.push_back({now_us(), down && !was_down, {down, x, y}});
+    if (cut) g_late = 0;
+    touch_step();
 }
 void pmu_key(bool long_press) {
     (void)long_press;

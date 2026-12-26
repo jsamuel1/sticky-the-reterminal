@@ -381,6 +381,7 @@ class Server(Scenario):
                 ("window left", [by_pointer, long, ["window", "blur", {}], lifted], []),
                 ("another key", [by_key, long, other_key], []),
                 ("another pointer", [by_pointer, long, other_pointer], []),
+                ("cancelled, then a short one", [by_pointer, long, cancelled, ["pass", 40], by_pointer, short, lifted], ["short"]),
                 ("another key, then its own", [by_key, short, other_key, long, key_up], ["long - sleeping"]),
                 ("another pointer, then its own", [by_pointer, short, other_pointer, lifted], ["short"])):
             with self.subTest(name):
@@ -443,6 +444,117 @@ class Server(Scenario):
                     self.post(b, *swipe, self.at(40, op="touch", id=6, down=False, cut=cut, x=100, y=cy - 60))
                     s.advance(3000)
                     self.assertEqual(s.dev.frame_hash() == before, cut)
+
+    def test_a_touch_that_was_cut_does_not_take_the_next_one_with_it(self):
+        """Through the page, the handler and the shipped driver. The driver needs
+        about 0.15 s to forget a cut finger; another one lands before that."""
+        card = {"type": "text", "card_id": "t", "title": "t", "body": "b", "buttons": [{"id": i, "label": i} for i in "abc"]}
+        down, up, cut = "pointerdown", "pointerup", "pointercancel"
+        for b in BOARDS:
+            s = self.session(b, pair=True)
+
+            def edge(button, what):
+                r = s.dev.region(button)
+                return ["glass", what, {"pointerId": ord(button), "clientX": r["x"] + r["w"] // 2, "clientY": r["y"] + r["h"] // 2}]
+
+            def tapped() -> list[str]:
+                s.advance(3000)
+                new, s.log = s.log, []
+                return [e["msg"].split('"')[1] for _, e in new if e.get("msg", "").startswith("tap on button")]
+            s.dev.card(card)
+            left = [["window", "blur", {}], edge("a", up)]
+            cases = [(f"{name}, {gap} ms", [edge("a", down), ["pass", 90], *end, ["pass", gap], edge("b", down), ["pass", 70], edge("b", up)], heard)
+                     for name, end, heard in (("lifted", [edge("a", up)], ["a", "b"]), ("cancelled", [edge("a", cut)], ["b"]), ("window left", left, ["b"]))
+                     for gap in (0, 10, 40, 100, 160)]
+            cases += [
+                ("three", [edge("a", down), ["pass", 90], edge("a", cut), ["pass", 10], edge("b", down), ["pass", 40], edge("b", up),
+                           ["pass", 10], edge("c", down), ["pass", 40], edge("c", up)], ["b", "c"]),
+                # After the first tap the reTerminal beeps for 60 ms without looking.
+                ("three, with a pause", [edge("a", down), ["pass", 90], edge("a", cut), ["pass", 10], edge("b", down), ["pass", 50], edge("b", up),
+                                         ["pass", 100], edge("c", down), ["pass", 40], edge("c", up)], ["b", "c"]),
+                ("both cut", [edge("a", down), ["pass", 90], edge("a", cut), ["pass", 20], edge("b", down), ["pass", 20], edge("b", cut),
+                              ["pass", 10], edge("c", down), ["pass", 70], edge("c", up)], ["c"]),
+                ("second cut once it is on", [edge("a", down), ["pass", 90], edge("a", cut), ["pass", 20], edge("b", down), ["pass", 400], edge("b", cut)], []),
+                ("last cut", [edge("a", down), ["pass", 90], edge("a", cut), ["pass", 10], edge("b", down), ["pass", 40], edge("b", up),
+                              ["pass", 10], edge("c", down), ["pass", 20], edge("c", cut)], ["b"]),
+                ("last cut while the one before is on", [edge("a", down), ["pass", 90], edge("a", cut), ["pass", 10], edge("b", down), ["pass", 120],
+                                                        edge("b", up), ["pass", 10], edge("c", down), ["pass", 50], edge("c", cut)], ["b"]),
+                ("lifted, then one cut", [edge("a", down), ["pass", 90], edge("a", up), ["pass", 5], edge("b", down), ["pass", 70], edge("b", cut)], ["a"])]
+            for name, steps, heard in cases:
+                with self.subTest(name, board=b):
+                    tapped()
+                    self.play(b, *steps)
+                    self.assertEqual((tapped(), s.held), (heard, {}))
+            at = {i: dict(zip("xy", (edge(i, "")[2]["clientX"], edge(i, "")[2]["clientY"]))) for i in "ab"}
+            for lost_cut, heard in (([1], ["b"]), ([], ["a", "b"])):
+                with self.subTest("the end of the first was lost", board=b, cut=lost_cut):
+                    self.post(b, self.at(0, op="touch", id=1, down=True, **at["a"]))
+                    end = self.at(90)["at"]
+                    self.post(b, self.at(40, op="touch", id=2, down=True, **at["b"]), lost=end, cut=lost_cut)
+                    self.post(b, self.at(70, op="touch", id=2, down=False, **at["b"]))
+                    self.assertEqual(tapped(), heard)
+            for phase in range(0, 30, 5):  # some of these are gone before the driver looks
+                with self.subTest("cut at once", board=b, phase=phase):
+                    s.advance((phase * 1000 - s.dev.t_us) % 30000 / 1000)
+                    self.post(b, self.at(0, op="touch", id=1, down=True, **at["a"]), self.at(5, op="touch", id=1, down=False, cut=True, **at["a"]),
+                              self.at(5, op="touch", id=2, down=True, **at["b"]), self.at(70, op="touch", id=2, down=False, **at["b"]))
+                    self.assertEqual(tapped(), ["b"])
+            for fault in ("i2c_timeout", "i2c_nack"):
+                for cut_first in (True, False):
+                    with self.subTest("on a dead bus", board=b, fault=fault, cut=cut_first):
+                        self.post(b, self.at(0, op="touch", id=3, down=True, **at["a"]))
+                        self.page_ms += 90
+                        self.post(b)
+                        s.dev.fault(fault, -1)
+                        self.post(b, self.at(0, op="touch", id=3, down=False, cut=cut_first, **at["a"]))
+                        self.post(b, self.at(40, op="touch", id=4, down=True, **at["b"]), self.at(70, op="touch", id=4, down=False, **at["b"]))
+                        s.advance(1000)
+                        s.dev.clear_faults()
+                        self.assertEqual(tapped(), [], "kept for when the bus works again")
+                        self.post(b, self.at(0, op="touch", id=5, down=True, **at["b"]), self.at(70, op="touch", id=5, down=False, **at["b"]))
+                        self.assertEqual(tapped(), ["b"])
+
+    def test_quick_taps_after_a_touch_that_was_cut_act_as_they_do_without_it(self):
+        """The reTerminal's driver does not look for 60 ms after a tap, while it beeps.
+        A tap that is made after that must not be moved into it."""
+        for b in BOARDS:
+            s = self.session(b, pair=True)
+            s.dev.card({"type": "text", "card_id": "t", "title": "t", "body": "b", "buttons": [{"id": i, "label": i} for i in "abc"]})
+            at = {i: {"x": r["x"] + r["w"] // 2, "y": r["y"] + r["h"] // 2} for i in "abc" for r in [s.dev.region(i)]}
+
+            def tapped(phase, gap, first) -> list[str]:
+                s.advance((phase * 1000 - s.dev.t_us) % 30000 / 1000)  # where the driver is in its 30 ms round
+                s.log = []
+                self.post(b, *first, self.at(gap, op="touch", id=2, down=True, **at["b"]), self.at(35, op="touch", id=2, down=False, **at["b"]),
+                          self.at(40, op="touch", id=3, down=True, **at["c"]), self.at(35, op="touch", id=3, down=False, **at["c"]))
+                s.advance(3000)
+                return [e["msg"].split('"')[1] for _, e in s.log if e.get("msg", "").startswith("tap on button")]
+            for phase in (0, 11, 23):
+                for gap in (40, 85, 119, 121, 150):
+                    with self.subTest(board=b, phase=phase, gap=gap):
+                        alone = tapped(phase, gap, [self.at(0, op="set", inputs={}), self.at(90, op="set", inputs={})])
+                        after = tapped(phase, gap, [self.at(0, op="touch", id=1, down=True, **at["a"]), self.at(90, op="touch", id=1, down=False, cut=True, **at["a"])])
+                        self.assertIn("b", after)
+                        self.assertLessEqual(set(alone), set(after))
+                        self.assertEqual(after, sorted(set(after) - {"a"}))
+
+    def test_a_swipe_after_a_touch_that_was_cut_is_whole(self):
+        for b in BOARDS:
+            with self.subTest(board=b):
+                shown = []
+                for cut_first in (False, True):
+                    s = self.session(b, pair=True)
+                    s.dev.card(LIST)
+                    before, cy = s.dev.frame_hash(), s.dev.info["height"] // 2
+                    if cut_first:
+                        self.post(b, self.at(0, op="touch", id=1, down=True, x=100, y=cy), self.at(90, op="touch", id=1, down=False, cut=True, x=100, y=cy))
+                    self.post(b, self.at(40, op="touch", id=2, down=True, x=100, y=cy + 60),
+                              *[self.at(40, op="touch", id=2, down=True, move=True, x=100, y=cy + 60 - 30 * i) for i in range(1, 5)],
+                              self.at(40, op="touch", id=2, down=False, x=100, y=cy - 60))
+                    s.advance(3000)
+                    shown.append(s.dev.frame_hash())
+                    self.assertNotEqual(shown[-1], before)
+                self.assertEqual(*shown)
 
     def test_a_button_the_board_lacks_is_an_error(self):
         for b, name in (("reterminal", "pwr"), ("fnk0104s", "pwr"), ("amoled18", "up")):

@@ -388,8 +388,10 @@ class Device:
         self._cmd("touch", down=down, x=int(x), y=int(y))
 
     def touch_cut(self):
-        """Take the finger away without lifting it. The controller misses its next
-        four polls, and the shipped driver then forgets the finger: no tap, no swipe."""
+        """Take the finger away without lifting it. The controller leaves the next four
+        reads unanswered, and the shipped driver forgets the finger: no tap, no swipe.
+        A finger that lands meanwhile is shown to the driver after that, for as long
+        as it was down."""
         self._cmd("touch", down=False, x=0, y=0, cut=True)
 
     def tap(self, x: int, y: int, settle: float = 200):

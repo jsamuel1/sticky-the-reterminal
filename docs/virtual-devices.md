@@ -44,7 +44,9 @@ device sound here** and **Use my microphone** are off until you turn them on.
   up. If the browser takes the pointer away, or you leave the window or switch board
   first, the press is cut short: PWR does nothing, and a finger on the glass is no
   tap or swipe. To the firmware that finger vanished on a dead touch bus, so the log
-  shows a few failed reads. AI, Up and Down are pins and can only go up again, so
+  shows a few failed reads. A finger you put down before the firmware is done with the
+  last one waits for that, up to 0.2 s after a cut, and then stays down for as long as
+  you held it. AI, Up and Down are pins and can only go up again, so
   the firmware takes a short press of those as a click however it ended.
 - An action works only on the boot you were looking at. If the device has
   restarted since, by itself or from another tab, the action is refused and the
