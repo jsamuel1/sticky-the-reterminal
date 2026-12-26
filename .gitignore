@@ -39,3 +39,6 @@ playground/*/firmware/
 
 # per-board build dirs (tools/build_board.sh)
 firmware/build-*/
+
+# virtual devices (tools/vdev)
+tools/vdev/build/

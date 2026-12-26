@@ -542,6 +542,7 @@ static SemaphoreHandle_t s_region_mux = NULL;
 // re-checks at lift: if the card changed under the finger, the tap is dropped
 // rather than applied to a button the human never saw (audit TOUCH P0-1).
 static uint32_t s_card_gen = 0;
+static int s_card_rot = 0;   // canvas rotation of that commit
 // The card being committed is a priority:"alert" card. Set by the main card
 // renderer just before publish_regions; every commit consumes it, so an image,
 // gallery, splash or blit commit (which never set it) reads false and turns
@@ -588,6 +589,7 @@ static void publish_regions(const char *card_id, const char *card_type) {
     for (int i = 0; i < s_region_count; ++i)
         strlcpy(s_regions[i].card_id, s_card_id, sizeof s_regions[i].card_id);
     ++s_card_gen;
+    s_card_rot = canvas ? static_cast<int>(canvas->rotation()) : 0;
     const bool alert = s_commit_alert;
     s_commit_alert = false;
     regions_unlock();
@@ -762,6 +764,23 @@ extern "C" uint32_t tiny_display_card_gen(void) {
     return g;
 }
 
+extern "C" void tiny_display_card_ref(tiny_card_ref_t *out) {
+    regions_lock();
+    out->gen = s_card_gen;
+    strlcpy(out->card_id, s_card_id, sizeof out->card_id);
+    out->rotation = s_card_rot;
+    regions_unlock();
+}
+
+// Is the card that `on` was sampled from still what a gesture would act on?
+static bool card_still_there(const tiny_card_ref_t *on) {
+    tiny_card_ref_t now;
+    tiny_display_card_ref(&now);
+    if (now.gen == on->gen) return true;
+    return now.card_id[0] && !strcmp(now.card_id, on->card_id) &&
+           now.rotation == on->rotation;
+}
+
 // ---- brightness (grammar v22) ----------------------------------------------
 // Under the display mutex: on the AMOLED a level is a QSPI command on the
 // same bus a render's DMA strips use, and on the FNK the LEDC write must not
@@ -934,14 +953,25 @@ extern "C" esp_err_t tiny_display_set_rotation(int degrees) {
     return err;
 }
 
-extern "C" esp_err_t tiny_display_flash_button(int index) {
-    tiny_button_region_t regions[4];
-    const int n = tiny_display_button_regions(regions, 4);
-    if (index < 0 || index >= n) return ESP_ERR_INVALID_ARG;
+// `gen`: the commit the tapped button belongs to, nullptr = the one there now.
+static esp_err_t flash_button(int index, const uint32_t *gen) {
     Canvas *c = sticky_display_canvas();
     if (!c) return ESP_ERR_INVALID_STATE;
     // invert -> partial refresh (the human's proof the tap landed) -> restore.
+    // The lock comes first: a render that held it has committed by now, and the
+    // old card's button must not be drawn, and left, on the new card.
     display_lock();
+    tiny_button_region_t regions[4];
+    const int n = tiny_display_button_regions(regions, 4);
+    if (gen && *gen != tiny_display_card_gen()) {
+        display_unlock();
+        ESP_LOGI(TAG, "tap ack button=%d skipped: another card is there", index);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (index < 0 || index >= n) {
+        display_unlock();
+        return ESP_ERR_INVALID_ARG;
+    }
     const uint8_t acc = index < 5 ? s_btn_accent[index] : s_accent;
     draw_button(*c, index, n, regions[index].label, true, acc);
     esp_err_t err = sticky_display_refresh_partial();
@@ -954,11 +984,15 @@ extern "C" esp_err_t tiny_display_flash_button(int index) {
     return err == ESP_OK ? back : err;
 }
 
+extern "C" esp_err_t tiny_display_flash_button(int index) {
+    return flash_button(index, nullptr);
+}
+
 // ---- ack worker -------------------------------------------------------------
 // The e-ink busy-wait can stall a caller for seconds. The touch task must never
 // pay that (it would stop sampling fingers), so taps only post an index here and
 // this task owns the visible ack (audit TOUCH P0-2: "not on the touch task").
-struct AckReq { int index; };
+struct AckReq { int index; uint32_t gen; };
 static QueueHandle_t s_ack_q = NULL;
 
 static void ack_task(void *) {
@@ -966,14 +1000,14 @@ static void ack_task(void *) {
     for (;;) {
         if (xQueueReceive(s_ack_q, &req, portMAX_DELAY) != pdTRUE) continue;
         tiny_admit::Work work(tiny_admit::AdoptReserved::Yes);
-        tiny_display_flash_button(req.index);
+        flash_button(req.index, &req.gen);
     }
 }
 
-extern "C" esp_err_t tiny_display_ack_button(int index) {
+extern "C" esp_err_t tiny_display_ack_button(int index, uint32_t gen) {
     if (!s_ack_q) return ESP_ERR_INVALID_STATE;
     if (!tiny_admit::work_enter()) return ESP_ERR_INVALID_STATE;
-    const AckReq req = {index};
+    const AckReq req = {index, gen};
     // Depth-2 queue, no wait: a human cannot outrun the panel, and dropping a
     // redundant ack is better than blocking the sampler.
     if (xQueueSend(s_ack_q, &req, 0) == pdTRUE) return ESP_OK;
@@ -2967,11 +3001,13 @@ static esp_err_t render_photo_card(cJSON *root, uint32_t render_epoch) {
     return err;
 }
 
-extern "C" esp_err_t tiny_display_photo_open(int index) {
+extern "C" esp_err_t tiny_display_photo_open(int index, const uint32_t *gen) {
     char url[kPhotoUrlCap] = "";
     regions_lock();
+    const bool other = gen && *gen != s_card_gen;
     if (index >= 0 && index < s_photo_n) strlcpy(url, s_photo_urls[index], sizeof url);
     regions_unlock();
+    if (other) return ESP_ERR_INVALID_STATE;
     if (!url[0]) return ESP_ERR_INVALID_ARG;
     // Remember where the photo was opened from, before the viewer replaces
     // the replay cache. Only a drawn card is a place to come back to. The
@@ -3625,8 +3661,29 @@ static void set_gesture(const char *fmt, ...) {
 }
 extern "C" const char *tiny_display_last_gesture(void) { return s_gesture; }
 
+// The accept blip blocks, and a card can start to render under it. Taking the
+// render lock waits for that one's commit.
+static bool card_still_there_after_blip(const tiny_card_ref_t *on) {
+    sticky_buzzer_beep();
+    RenderGuard guard;
+    return card_still_there(on);
+}
+
+static esp_err_t swipe_outlived_its_card(void) {
+    // Silent, like a tap whose card changed: the human sees why.
+    set_gesture("refused: another card is there now");
+    return ESP_ERR_INVALID_STATE;
+}
+
 extern "C" esp_err_t tiny_display_scroll_gesture(int px0, int py0,
                                                  int px1, int py1) {
+    tiny_card_ref_t now;
+    tiny_display_card_ref(&now);
+    return tiny_display_swipe(&now, px0, py0, px1, py1);
+}
+
+extern "C" esp_err_t tiny_display_swipe(const tiny_card_ref_t *on, int px0,
+                                        int py0, int px1, int py1) {
     // Snapshot geometry/mode under render ownership, then release before
     // routing. Shell callbacks can fetch gallery media or render another card;
     // holding this lock across them would defeat network overtaking.
@@ -3636,6 +3693,11 @@ extern "C" esp_err_t tiny_display_scroll_gesture(int px0, int py0,
         render_unlock();
         set_gesture("refused: no canvas");
         return ESP_ERR_INVALID_STATE;
+    }
+    // Asked under the render lock, so a commit this swipe had to wait for counts.
+    if (!card_still_there(on)) {
+        render_unlock();
+        return swipe_outlived_its_card();
     }
     const bool stream_on = s_stream_on;
     int lx0, ly0, lx1, ly1;
@@ -3669,7 +3731,7 @@ extern "C" esp_err_t tiny_display_scroll_gesture(int px0, int py0,
     // blip fires BEFORE the render: on e-ink the ack must be FELT before it
     // can be seen (§0), and home/back block seconds on the panel.
     if (ly0 >= logical_h - 56 && -dy >= 120 && -dy >= 2 * std::abs(dx)) {
-        sticky_buzzer_beep();
+        if (!card_still_there_after_blip(on)) return swipe_outlived_its_card();
         // Keyboard: bottom-band-up = CANCEL, don't save (§2) — routed through
         // the key handler so each composer purpose keeps its own exit path
         // (wifi -> list, compose -> thread, ask -> home).
@@ -3683,7 +3745,7 @@ extern "C" esp_err_t tiny_display_scroll_gesture(int px0, int py0,
             sticky_buzzer_beep_double();
             return ESP_ERR_NOT_ALLOWED;
         }
-        sticky_buzzer_beep();
+        if (!card_still_there_after_blip(on)) return swipe_outlived_its_card();
         set_gesture("back (left-band right)");
         return tiny_shell_nav_back();  // pushed card pops; ring root goes prev
     }
@@ -3714,8 +3776,8 @@ extern "C" esp_err_t tiny_display_scroll_gesture(int px0, int py0,
         // has nowhere to go, and saying so beats pretending.
         if (!tiny_shell_at_root()) {
             if (dx > 0) {
+                if (!card_still_there_after_blip(on)) return swipe_outlived_its_card();
                 set_gesture("back (pop from pushed card)");
-                sticky_buzzer_beep();
                 return tiny_shell_nav_back();
             }
             set_gesture("dead-end: no forward from a pushed card");
@@ -3732,11 +3794,18 @@ extern "C" esp_err_t tiny_display_scroll_gesture(int px0, int py0,
         return ESP_ERR_NOT_SUPPORTED;                                // twitch
     }
     // Natural scrolling: finger up drags the content up -> offset grows.
-    int ob = 0, ch = 0, vh = 0;
-    tiny_display_scroll_state(&ob, &ch, &vh);
-    const esp_err_t r = tiny_display_scroll(-dy);
-    int oa = ob;
-    tiny_display_scroll_state(&oa, &ch, &vh);
+    int ob = 0, oa = 0, ch = 0, vh = 0;
+    esp_err_t r;
+    {
+        // A scroll redraws the cached card and never fetches, so it can own the
+        // render state from the last look at the card to the commit.
+        RenderGuard guard;
+        if (!card_still_there(on)) return swipe_outlived_its_card();
+        tiny_display_scroll_state(&ob, &ch, &vh);
+        r = tiny_display_scroll(-dy);
+        oa = ob;
+        tiny_display_scroll_state(&oa, &ch, &vh);
+    }
     const int mx = ch - vh > 0 ? ch - vh : 0;
     // Name the outcome: a clamp and a movement both return ESP_OK,
     // and on e-ink a clamp is INVISIBLE — the receipt must tell them apart.

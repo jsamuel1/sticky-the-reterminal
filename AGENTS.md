@@ -22,6 +22,8 @@ docs/dashboard/          a SEPARATE product: FastAPI + React owner dashboard (st
                          Excluded from the site build. ~18k LOC. Not needed to build firmware.
 docs/install/            web installer: manifest.json + sha256sums.txt (parts are NOT committed)
 tools/                   flash/monitor/provision/release/package scripts (bash + python)
+tools/vdev/              virtual devices: this firmware on the host with simulated chips
+                         (docs/virtual-devices.md). Scenarios + benchmarks: tests/vdev/
 tests/host/              plain C++ host tests against shipped firmware files (no board)
 playground/tiny/         the Seeed Sticky Playground registry entry, verbatim layout
 recovery/                factory-dump manifest + sha (the 32 MB dump itself is gitignored)
@@ -53,7 +55,15 @@ STICKY_PORT=/dev/cu.usbmodemXXXX tools/monitor.sh
 WIFI_SSID=ap WIFI_KEY=k tools/provision_new.sh --board fnk0104s [--repo URL] [--branch REF] <port>
                                              # enrol + build + flash provisioned; --dry-run prints the plan
 tests/run.sh                                 # host tests: askq, bootmark, sleep/wake — must stay green
+tests/vdev/run.sh                            # virtual devices: app_main on all three boards + benchmarks (Linux)
+tools/vdev/serve.py                          # the same devices in a browser, http://127.0.0.1:8737/
 ```
+
+- **Virtual devices** run the shipped `app_main` and each board's real drivers
+  against simulated I2C/SPI/I2S/GPIO parts on a virtual clock. Use them to try a
+  change on all boards before flashing one. They measure nothing about the
+  ESP32-S3: no target CPU, heap, timing, power or sound quality. A new ESP-IDF
+  call breaks their build until it is declared in `tools/vdev/idf/vdev_idf.h`.
 
 - Builds go through `tools/idf.sh`, which runs `idf.py` in the pinned
   `espressif/idf:v5.4` image. The repo is mounted at its own host path, and in
@@ -105,7 +115,8 @@ tests/run.sh                                 # host tests: askq, bootmark, sleep
 - CI: `.github/workflows/firmware-build.yml` runs on every push to `main`
   and every PR: it builds all three boards in `espressif/idf:v5.4` via
   `tools/build_board.sh`, refuses a `-dirty`/`nogit` stamp, runs
-  `tests/run.sh`, and uploads one devbench image set per board
+  `tests/run.sh` and `tests/vdev/run.sh` (its `bench-results.json` is an
+  artifact), and uploads one devbench image set per board
   (`devbench-<board>`, made by `tools/devbench/mkset.py`).
   `tools/devbench/fetch_ci.sh [board…]` pulls the latest green `main` run
   into `tools/devbench/images/ci-<board>/` — flash those, not local builds.
@@ -484,7 +495,8 @@ gh secret set TINY_BENCH_DEVICES -R jsamuel1/sticky-the-reterminal \
 
 ## 13. When you are done
 
-Run `tests/run.sh`. If you touched `firmware/`, build it. If you touched a
+Run `tests/run.sh`. If you touched `firmware/`, build it and run
+`tests/vdev/run.sh`. If you touched a
 verb or a reply shape, bump `TINY_GRAMMAR_VERSION`. Any change a user would
 notice gets one `changelog.d/<pr>-<name>.md` note (`changelog-d check`), not a
 `CHANGELOG.md` edit. If you changed a number that appears in prose, grep for

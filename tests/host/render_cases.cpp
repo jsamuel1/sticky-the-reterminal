@@ -552,7 +552,7 @@ int main(int argc, char **argv) {
             tiny_display_scroll_state(&scroll_before, &ch, &vh);
             const int open_idx = pr.empty() ? 0 : atoi(pr[0].id + 2);
             const int gray_before = g_gray_refreshes;
-            CHECK(tiny_display_photo_open(open_idx) == ESP_OK &&
+            CHECK(tiny_display_photo_open(open_idx, nullptr) == ESP_OK &&
                       !strcmp(tiny_display_current_card_id(), "photo"),
                   "%s: photo %d opens the viewer", key.c_str(), open_idx);
             CHECK(g_gray_refreshes == gray_before + 1,
@@ -622,8 +622,13 @@ int main(int argc, char **argv) {
                   "%s: back keeps scroll %d (was %d), regions, no fetch", key.c_str(),
                   scroll_after, scroll_before);
             // A stale index is refused, never resolved to a different photo.
-            CHECK(tiny_display_photo_open(7) == ESP_ERR_INVALID_ARG,
+            CHECK(tiny_display_photo_open(7, nullptr) == ESP_ERR_INVALID_ARG,
                   "%s: photo index past the card refused", key.c_str());
+            const uint32_t before = tiny_display_card_gen() - 1;
+            CHECK(tiny_display_photo_open(open_idx, &before) == ESP_ERR_INVALID_STATE &&
+                      strcmp(tiny_display_current_card_id(), "photo") != 0,
+                  "%s: a photo tapped on the card before is not looked up on this one",
+                  key.c_str());
             // No return target (viewer opened by render_ui): back = home.
             const int homes = g_shell_home_calls;
             CHECK(tiny_display_render_card(
