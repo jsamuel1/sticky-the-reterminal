@@ -688,6 +688,112 @@ class Server(Scenario):
             with self.subTest("nonsense", board=b):
                 self.assertIn("not a picture", self.post(b, self.at(0, id=2, down=True, picture="x", **xy))["error"])
 
+    def test_a_picture_still_being_drawn_takes_no_tap(self):
+        """The panel shows a new card before the firmware publishes its buttons. The same
+        pixels work from then on."""
+        def card(name):
+            return {"type": "text", "card_id": name, "title": name, "body": "b", "buttons": [{"id": name + "-action", "label": name + "-action"}]}
+        for b, fault in (("reterminal", None), ("reterminal", "epd_busy_stuck"), *((b, "lcd_stall") for b in COLOUR)):
+            s = self.session(b, pair=True)
+            d = s.dev
+            d.card(card("old"))
+            r = d.region("old-action")
+            xy = {"op": "touch", "x": r["x"] + r["w"] // 2, "y": r["y"] + r["h"] // 2}
+            old = self.post(b)
+
+            def tap(picture) -> list[str]:
+                s.log = []
+                self.post(b, self.at(0, id=1, down=True, picture=picture, **xy), self.at(95, id=1, down=False, **xy))
+                s.advance(12000)
+                self.assertEqual(s.held, {})
+                return [e["msg"].split('"')[1] for _, e in s.log if e.get("msg", "").startswith("tap on button")]
+
+            def draw() -> dict:
+                """The first poll that shows any of the new card."""
+                if fault:
+                    d.fault(fault, 1, 0 if b == "reterminal" else 3)  # a colour card comes in strips
+                d.console(json.dumps(card("new")))
+                for _ in range(100):
+                    s.advance(10)
+                    out = self.post(b)
+                    if out["frame"] != old["frame"]:
+                        return out
+                self.fail("nothing was drawn")
+            with self.subTest("touched while it is drawn", board=b, fault=fault):
+                part = draw()
+                self.assertEqual(part["picture"], "~" + old["picture"])
+                self.assertEqual(tap(part["picture"]), [])
+                self.assertEqual(sum(e["event"] == "touch_dropped" for _, e in s.log), 1)
+            with self.subTest("touched just before", board=b, fault=fault):
+                d.card(card("old"))
+                old = self.post(b)
+                draw()
+                self.assertEqual(tap(old["picture"]), ["old-action"])
+            with self.subTest("touched when it is over", board=b, fault=fault):
+                d.card(card("old"))
+                old = self.post(b)
+                draw()
+                s.advance(12000)
+                now = self.post(b)
+                if fault:  # taken back
+                    self.assertEqual((now["frame"], now["picture"]), (old["frame"], old["picture"]))
+                else:
+                    self.assertEqual((now["frame"], now["state"]["card_id"]), (part["frame"], "new"))
+                self.assertEqual(tap(now["picture"]), ["old-action" if fault else "new-action"])
+
+    def test_a_card_that_flashes_a_button_is_still_that_card(self):
+        for b in BOARDS:
+            with self.subTest(board=b):
+                s = self.session(b, pair=True)
+                s.dev.card({"type": "text", "card_id": "t", "title": "t", "body": "b", "buttons": [{"id": i, "label": i} for i in "ab"]})
+                still = self.post(b)
+                for n, button in enumerate("ab"):
+                    r = s.dev.region(button)
+                    xy = {"op": "touch", "id": n, "x": r["x"] + r["w"] // 2, "y": r["y"] + r["h"] // 2}
+                    self.post(b, self.at(0, down=True, picture=self.post(b)["picture"], **xy), self.at(80, down=False, **xy))
+                    for _ in range(40):  # the reTerminal beeps first
+                        out = self.post(b)
+                        if out["frame"] != still["frame"]:
+                            break
+                        s.advance(10)
+                    self.assertNotEqual(out["frame"], still["frame"])
+                    self.assertEqual(out["picture"], still["picture"])
+                s.advance(4000)
+                self.assertEqual([e["msg"].split('"')[1] for _, e in s.log if e.get("msg", "").startswith("tap on button")], ["a", "b"])
+
+    def test_a_swipe_from_the_page_is_for_the_card_it_began_on(self):
+        for b in BOARDS:
+            s = self.session(b, pair=True)
+            d = s.dev
+            y = d.info["height"] // 2 + 60
+
+            def swipe(change=None, during=False) -> bool:
+                """Did it scroll? `during`: it begins once the new card shows, before its commit."""
+                d.card(LIST)
+                old = self.post(b)
+                if during:
+                    d.console(json.dumps(change))
+                    while self.post(b)["frame"] == old["frame"]:
+                        s.advance(10)
+                s.log = []
+                self.post(b, self.at(0, op="touch", id=1, down=True, x=100, y=y, picture=self.post(b)["picture"]))
+                self.post(b, self.at(45, op="touch", id=1, down=True, move=True, x=100, y=y - 30))
+                if change and not during:
+                    d.console(json.dumps(change))
+                self.post(b, *[self.at(40, op="touch", id=1, down=True, move=True, x=100, y=y - 30 * i) for i in (2, 3, 4)],
+                          self.at(40, op="touch", id=1, down=False, x=100, y=y - 120))
+                s.advance(9000)
+                self.assertEqual((d.card_id, s.held), ((change or LIST)["card_id"], {}))
+                return any("scroll -> " in e.get("msg", "") for _, e in s.log)
+            again = {**LIST, "title": "tomorrow"}
+            with self.subTest(board=b):
+                self.assertTrue(swipe())
+                self.assertTrue(swipe(again))
+                self.assertFalse(swipe({**LIST, "card_id": "new"}))
+                if b == "reterminal":
+                    self.assertTrue(swipe(again, during=True))
+                    self.assertFalse(swipe({**LIST, "card_id": "new"}, during=True))
+
     def test_a_button_the_board_lacks_is_an_error(self):
         for b, name in (("reterminal", "pwr"), ("fnk0104s", "pwr"), ("amoled18", "up")):
             with self.subTest(board=b):

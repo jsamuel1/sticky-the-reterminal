@@ -60,6 +60,7 @@ int tiny_display_button_regions(tiny_button_region_t *out, int max);
 esp_err_t tiny_display_flash_button(int index);
 
 // Queue the ack above onto the display's own worker task and return at once.
+// It is skipped if another commit gets to the panel first.
 // This is what the touch path calls. A tap the panel does not answer reads as
 // a dead device, so the ack must never be gated on the network round-trip.
 esp_err_t tiny_display_ack_button(int index);
@@ -101,6 +102,16 @@ esp_err_t tiny_display_arm_wake_baseline(void);
 // the finger and the tap must be dropped rather than applied to a button the
 // human never saw.
 uint32_t tiny_display_card_gen(void);
+// The committed card, and how it was turned, as one atomic copy. A finger
+// samples it on the way down and its swipe carries it to tiny_display_swipe():
+// a swipe acts later than a tap, once the action task and any render are done,
+// and by then another card can be there.
+typedef struct {
+    uint32_t gen;
+    char card_id[24];
+    int rotation;      // CanvasRotation of the commit
+} tiny_card_ref_t;
+void tiny_display_card_ref(tiny_card_ref_t *out);
 
 // ---- scroll -------------------------------------------------------------
 // text/list/kv/menu bodies taller than the body box scroll: full content is
@@ -112,7 +123,13 @@ esp_err_t tiny_display_scroll(int delta_px);         // clamped; +down into cont
 esp_err_t tiny_display_scroll_page(int dir);         // ±2/3 view; INVALID_STATE if fits
 // Vertical swipe in PANEL coords (both endpoints) -> scroll, rotation-aware.
 // NOT_SUPPORTED = not a vertical swipe (caller may treat it as a page gesture).
+// Acts on whatever card is on the glass.
 esp_err_t tiny_display_scroll_gesture(int px0, int py0, int px1, int py1);
+// The same for a swipe that began on `on`. INVALID_STATE, and nothing happens,
+// when another card is on the glass by now or it has been turned. The same card
+// drawn again (a scroll step, the clock) still counts.
+esp_err_t tiny_display_swipe(const tiny_card_ref_t *on, int px0, int py0,
+                             int px1, int py1);
 // Outcome of the LAST routed gesture, in words ("scrolled 0 -> 82 of 82 px",
 // "scroll clamped at top (offset 0 of 82)", "home (bottom-band up)", ...).
 // The lesson: receipts that only say "route completed" make a correct

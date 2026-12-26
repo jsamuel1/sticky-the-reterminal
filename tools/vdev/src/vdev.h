@@ -90,6 +90,10 @@ void board_chips();                            // boards.cpp: attach this board'
 void touch(bool down, int x, int y, bool cut, const std::string &seen);
 // What a touch is aimed at: "<commit>/<rotation>/<lock>/<card id>".
 std::string picture();
+// The same for what the glass shows. "~" in front: these pixels are not that card's.
+// The firmware is still drawing another one, or gave up on it half-way, and until it
+// commits, the buttons under the finger are those of the card named here.
+std::string shown();
 void pmu_key(bool long_press);
 
 int pin(int gpio);                             // level the outside world sees
@@ -105,6 +109,7 @@ struct Glass {
     bool on = false;
 };
 Glass &glass();
+bool glass_between();                          // see shown()
 void glass_watch(bool on);                     // emit "glass" events when pixels change
 void glass_spi(int dc, const uint8_t *d, size_t n);  // SSD1677 byte stream
 void glass_reset_pin(int level);

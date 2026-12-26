@@ -421,7 +421,7 @@ const LOG_LINES = 600;
 function line(e) {
   if (e.event === "log") return `${(e.t_us / 1e6).toFixed(2)} ${e.level} ${e.tag}: ${e.msg}\n`;
   if (e.event === "led") return `status light rgb(${e.r}, ${e.g}, ${e.b})\n`;
-  if (e.event === "touch_dropped") return "-- touch ignored: the card changed before it got there\n";
+  if (e.event === "touch_dropped") return "-- touch ignored: the card had changed, or was still being drawn\n";
   if (e.event === "boot") return `-- boot (${e.reset})\n`;
   if (e.event === "reset") return `-- ${e.reason} ${JSON.stringify(e.detail || {})}\n`;
   return "";

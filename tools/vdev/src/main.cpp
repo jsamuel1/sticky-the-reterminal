@@ -272,7 +272,7 @@ std::string handle(const std::string &cmd, const cJSON *c, cJSON *r) {
         cJSON_AddNumberToObject(r, "w", vdev::glass().w);
         cJSON_AddNumberToObject(r, "h", vdev::glass().h);
         cJSON_AddStringToObject(r, "fnv1a", hex);
-        cJSON_AddStringToObject(r, "picture", vdev::picture().c_str());
+        cJSON_AddStringToObject(r, "picture", vdev::shown().c_str());
         if (const std::string p = jstr(c, "path"); !p.empty()) {
             if (!write_file(p, px.data(), px.size())) return "cannot write " + p;
         }

@@ -97,10 +97,10 @@ i2c_master_dev_handle_t s_tp = nullptr;
 bool s_tp_touching = false;
 TickType_t s_tp_init_tick = 0;
 #endif
-// Card generation sampled at finger-DOWN. If a render commits a different card
-// while the finger is still down, the button under it is not the one the human
-// aimed at, so the tap is dropped (audit TOUCH P0-1).
-uint32_t s_gen_at_down = 0;
+// The card sampled at finger-DOWN. If a render commits a different card while
+// the finger is still down, the button under it is not the one the human aimed
+// at, so the tap is dropped (audit TOUCH P0-1). A swipe takes this with it.
+tiny_card_ref_t s_card_at_down = {};
 
 // ---- local actions ---------------------------------------------------------
 // Run OFF the touch task: a voice ask blocks ~30s and a card render blocks
@@ -111,7 +111,8 @@ enum class Act : uint8_t { kNone, kVoiceAsk, kStatusCard, kSensorsCard,
                            kUniverse, kOnboard, kPhoto };
 // kScroll carries the swipe's endpoints in x0..y1 (panel coords); the display
 // layer decides whether that vector means scroll under the current rotation.
-struct ActMsg { Act act; int index; int x0, y0, x1, y1;
+// `on` is the card it began on: this task may be busy, or wait for a render.
+struct ActMsg { Act act; int index; int x0, y0, x1, y1; tiny_card_ref_t on;
                 char label[32]; char id[48]; };
 QueueHandle_t s_act_q = nullptr;
 // Wedge watchdog: timestamp of the route the act task is INSIDE.
@@ -363,12 +364,12 @@ void act_task(void *) {
                 tiny_shell_open(TINY_PAGE_BLE);
                 break;
             case Act::kScroll: {
-                // D-UX1: the router (tiny_display_scroll_gesture) owns ALL
+                // D-UX1: the router (tiny_display_swipe) owns ALL
                 // gesture feedback — accept blips fire there, BEFORE the
                 // blocking render, and dead-ends double-blip there. Beeping
                 // here too would sound every accepted gesture twice.
-                const esp_err_t r = tiny_display_scroll_gesture(m.x0, m.y0,
-                                                                m.x1, m.y1);
+                const esp_err_t r = tiny_display_swipe(&m.on, m.x0, m.y0,
+                                                       m.x1, m.y1);
                 s_route_result = r;  // R-6b: the receipt reads this verdict
                 ESP_LOGI(kTag, "swipe gesture (%d,%d)->(%d,%d): %s", m.x0, m.y0,
                          m.x1, m.y1, esp_err_to_name(r));
@@ -446,6 +447,7 @@ void on_tap_up() {
         m.act = Act::kScroll;
         m.x0 = s_start_x; m.y0 = s_start_y;
         m.x1 = (int)s_last_x; m.y1 = (int)s_last_y;
+        m.on = s_card_at_down;
         if (!send_action(m))
             ESP_LOGW(kTag, "action refused or queue full - swipe dropped");
         return;  // swipe/drag: not a tap
@@ -453,9 +455,9 @@ void on_tap_up() {
 
     // The card must not have changed under the finger.
     const uint32_t gen_now = tiny_display_card_gen();
-    if (gen_now != s_gen_at_down) {
+    if (gen_now != s_card_at_down.gen) {
         printf("UI_TAP dropped: card changed under finger (gen %lu->%lu)\n",
-               (unsigned long)s_gen_at_down, (unsigned long)gen_now);
+               (unsigned long)s_card_at_down.gen, (unsigned long)gen_now);
         return;
     }
 
@@ -537,7 +539,7 @@ void touch_task(void *) {
                 if (!s_touching) {
                     s_start_x = s_last_x;
                     s_start_y = s_last_y;
-                    s_gen_at_down = tiny_display_card_gen();
+                    tiny_display_card_ref(&s_card_at_down);
                     tiny_lock_note_activity();  // §11: a finger resets the idle clock
                 }
                 s_touching = true;
@@ -778,7 +780,7 @@ void panel_touch_task(void *) {
                 if (!s_tp_touching) {
                     s_start_x = sx;
                     s_start_y = sy;
-                    s_gen_at_down = tiny_display_card_gen();
+                    tiny_display_card_ref(&s_card_at_down);
                     tiny_lock_note_activity();
                 }
                 s_tp_touching = true;
@@ -835,7 +837,7 @@ extern "C" esp_err_t tiny_touch_inject_tap(int x, int y) {
     s_start_y = static_cast<uint16_t>(y);
     s_last_x = s_start_x;
     s_last_y = s_start_y;
-    s_gen_at_down = tiny_display_card_gen();
+    tiny_display_card_ref(&s_card_at_down);
     on_tap_up();
     return ESP_OK;
 }
@@ -859,7 +861,7 @@ extern "C" esp_err_t tiny_touch_inject_swipe(int x0, int y0, int x1, int y1) {
     s_start_y = static_cast<uint16_t>(y0);
     s_last_x = static_cast<uint16_t>(x1);
     s_last_y = static_cast<uint16_t>(y1);
-    s_gen_at_down = tiny_display_card_gen();
+    tiny_display_card_ref(&s_card_at_down);
     on_tap_up();
     return ESP_OK;
 }

@@ -1,8 +1,18 @@
 """Touch, buttons and the lock, through each board's own controller."""
+import json
 import unittest
 
 from common import COLOUR, LIST, Scenario, VdevError, each
 from vdev import tone
+
+
+def card(name: str, *buttons: str) -> dict:
+    return {"type": "text", "card_id": name, "title": name, "body": "b", "buttons": [{"id": b, "label": b} for b in buttons]}
+
+
+def button_pixels(d, button: str) -> bytes:
+    r, (w, _, rgb, _) = d.region(button), d.frame("panel")
+    return b"".join(rgb[(y * w + r["x"]) * 3:(y * w + r["x"] + r["w"]) * 3] for y in range(r["y"], r["y"] + r["h"]))
 
 
 class Input(Scenario):
@@ -44,15 +54,11 @@ class Input(Scenario):
         """The two ends of tiny_display_flash_button, which the benchmark reports."""
         d.card({"type": "text", "card_id": "ask", "title": "t", "body": "b",
                 "buttons": [{"id": "left", "label": "left"}, {"id": "right", "label": "right"}]})
-        r, seen = d.region("right"), []
-
-        def button() -> bytes:
-            w, _, rgb, _ = d.frame("panel")
-            return b"".join(rgb[(y * w + r["x"]) * 3:(y * w + r["x"] + r["w"]) * 3] for y in range(r["y"], r["y"] + r["h"]))
-        before = button()
-        first, done = d.tap_latency("right", then=lambda: seen.append(button()))
+        seen = []
+        before = button_pixels(d, "right")
+        first, done = d.tap_latency("right", then=lambda: seen.append(button_pixels(d, "right")))
         self.assertNotEqual(seen[0], before, "nothing had changed at the first frame")
-        self.assertEqual(button(), before, "not drawn back at the end")
+        self.assertEqual(button_pixels(d, "right"), before, "not drawn back at the end")
         # Touch polling, then a 220 ms hold plus two e-ink waveforms.
         self.assertLessEqual(first, 100e3)
         busy = 2 * 400e3 if d.info["caps"]["eink"] else 0
@@ -67,6 +73,101 @@ class Input(Scenario):
         self.assertEqual(d.card_id, "long-list")
         self.assertNotEqual(d.frame_hash(), before)
         self.assertGlassShowsCanvas(d)
+
+    @each()
+    def test_a_swipe_does_nothing_to_a_card_that_came_after_it_began(self, d):
+        """Wherever the new card gets in: under the finger, or while the swipe waits for
+        the action task, or beeps. The same card drawn again meanwhile is still the same card."""
+        fresh = {**LIST, "card_id": "other"}
+        x, y = d.info["width"] // 2, d.info["height"] // 2 + 60
+        moves = {"up": (0, -30), "sideways": (-35, 0), "back": (35, 0), "home": (0, -38)}
+        starts = {"back": (10, y), "home": (x, d.info["height"] - 8), "sideways": (x + 70, y)}
+
+        def swipe(way, change, after) -> str:
+            d.card(LIST)
+            d.run(300)
+            (x0, y0), (dx, dy) = starts.get(way, (x, y)), moves[way]
+            events = [(40 * i, (True, x0 + dx * i, y0 + dy * i)) for i in range(5)] + [(200, (False, x0 + dx * 4, y0 + dy * 4))]
+            n, now = len(d.events), 0
+            for at, step in sorted(events + ([(after, None)] if change else []), key=lambda e: e[0]):
+                d.run(at - now)
+                now = at
+                d.touch(*step) if step else d.console(json.dumps(change))
+            d.run(6000)
+            self.assertTrue(any(e.get("text", "").startswith("UI_TAP swipe") for e in d.events[n:]), "no swipe")
+            return d.card_id
+        for busy in ((0, 1500) if d.info["caps"]["eink"] else (0,)):  # e-ink BUSY: also released before the commit
+            d.set(epd_full_ms=busy, epd_partial_ms=busy // 4, epd_gray_ms=busy)
+            d.card(fresh)
+            d.run(300)
+            untouched = d.frame_hash()
+            for way in moves:
+                self.assertNotEqual((swipe(way, None, 0), d.frame_hash()), ("long-list", untouched), way)
+                for after in (20, 100, 190, 230, 250):
+                    with self.subTest(way=way, busy=busy, after=after):
+                        self.assertEqual((swipe(way, fresh, after), self.scrolled(d)), ("other", 0))
+            with self.subTest("the same card again", busy=busy):
+                self.assertEqual(swipe("up", LIST, 100), "long-list")
+                self.assertGreater(self.scrolled(d), 0)
+
+    def scrolled(self, d) -> int:
+        """How far down the list is, from the receipt of a swipe up that starts there."""
+        x, y = d.info["width"] // 2, d.info["height"] // 2
+        d.invoke(f"swipe {x} {y} {x} {y - 60}")
+        said = [m for m in d.logs() if "scroll -> " in m][-1]
+        return int(said.split("scroll -> ")[1].split("/")[0]) - 60
+
+    @each()
+    def test_a_swipe_waits_for_the_action_before_it_and_then_looks_again(self, d):
+        """A tap opens a page that is slow to come; the swipe is made on the old card."""
+        d.set(epd_full_ms=0, epd_partial_ms=0, epd_gray_ms=0)
+        d.card({**LIST, "buttons": [{"id": "m:inbox", "label": "messages"}]})
+        d.backend.overrides["/api/devices/messages"] = {"status": 200, "latency_ms": 1500, "body": '{"threads": []}'}
+        d.tap_id("messages", settle=0)
+        x, y = d.info["width"] // 2, d.info["height"] // 2
+        d.swipe(x, y, x, y - 90, settle=0)
+        self.assertEqual(d.card_id, "long-list", "the page came too soon to test anything")
+        d.run(9000)
+        self.assertNotEqual(d.card_id, "long-list")
+        self.assertTrue(any("swipe gesture" in m and "ESP_ERR_INVALID_STATE" in m for m in d.logs()), d.logs()[-8:])
+
+    @each()
+    def test_a_swipe_during_which_the_device_turned_does_nothing(self, d):
+        d.card(LIST)
+        x, y = d.info["width"] // 2, d.info["height"] // 2
+        d.touch(True, x, y)
+        d.run(60)
+        d.backend.send("rotate 180")
+        d.run_until("rotation -> 180", 20000)
+        turned = d.frame_hash()
+        for i in range(1, 4):
+            d.touch(True, x, y - 40 * i)
+            d.run(40)
+        d.touch(False, x, y - 120)
+        d.run(3000)
+        self.assertTrue(any("swipe gesture" in m and "ESP_ERR_INVALID_STATE" in m for m in d.logs()))
+        self.assertEqual(d.frame_hash(), turned)
+
+    @each("reterminal")
+    def test_the_flash_of_a_tap_is_not_drawn_on_the_next_card(self, d):
+        """The finger lifts while the panel is busy with a new card: the tap counts for
+        the old one, and leaves the new one alone."""
+        d.card(card("new", "new-action"))
+        d.run(500)
+        right = button_pixels(d, "new-action")
+        d.card(card("old", "old-action"))
+        r = d.region("old-action")
+        x, y = r["x"] + r["w"] // 2, r["y"] + r["h"] // 2
+        d.touch(True, x, y)
+        d.run(60)
+        d.console(json.dumps(card("new", "new-action")))
+        d.run(100)
+        d.touch(False, x, y)
+        d.run(8000)
+        self.assertIn("button_id=old-action", str(d.backend.events))
+        self.assertEqual(d.card_id, "new")
+        self.assertEqual(button_pixels(d, "new-action"), right)
+        self.assertEqual([m for m in d.logs() if "tap ack " in m and "skipped" not in m], [], "it flashed")
 
     @each()
     def test_dead_touch_controller_leaves_the_rest_working(self, d):

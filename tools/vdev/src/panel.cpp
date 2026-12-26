@@ -11,6 +11,7 @@
 
 #include "cJSON.h"
 #include "pin_config.h"
+#include "tiny/tiny_display.h"
 #include "vdev.h"
 
 using vdev::HostScope;
@@ -44,9 +45,31 @@ struct Changed {
         vdev::emit(e);
     }
 };
+
+// A card is on the glass before it can be touched: the firmware publishes its buttons
+// when the refresh is over. From the first pixel until then the glass is between two
+// cards. It is not if a failed card was taken back and the old pixels are there again.
+// The flash of a tapped button is part of the card that is there.
+std::vector<uint8_t> g_was;  // the glass when g_was_gen was the card on it
+int64_t g_was_gen = -1;
+bool g_between = false;
+struct Paint {
+    const bool card = strcmp(vdev::task_name(), "disp_ack") != 0;
+    Paint() {
+        const uint32_t gen = tiny_display_card_gen();
+        if (!card || gen == g_was_gen) return;
+        g_was = vdev::glass().rgb;
+        g_was_gen = gen;
+        g_between = false;
+    }
+    ~Paint() {
+        if (card || g_between) g_between = vdev::glass().rgb != g_was;
+    }
+};
 }  // namespace
 
 namespace vdev {
+bool glass_between() { return g_between && tiny_display_card_gen() == g_was_gen; }
 Glass &glass() {
     if (g_glass.rgb.empty()) {
         HostScope hs;
@@ -104,6 +127,7 @@ int u16(const std::vector<uint8_t> &a, size_t i) { return a[i] | a[i + 1] << 8; 
 
 void refresh() {
     auto &g = vdev::glass();
+    const Paint paint;
     // 0xF7 full, 0xFF partial (display mode 2), 0xD7 the 4-gray waveform.
     const bool gray = g_epd.update == 0xD7, partial = g_epd.update == 0xFF;
     const char *key = gray ? "epd_gray_ms" : partial ? "epd_partial_ms" : "epd_full_ms";
@@ -224,6 +248,7 @@ esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t p, int x0, int y0, in
     HostScope hs;
     if (vdev::take_fault("lcd_draw")) return ESP_ERR_TIMEOUT;
     auto &g = vdev::glass();
+    const Paint paint;
     int shift = 0;
 #if defined(CONFIG_TINY_BOARD_AMOLED18)
     // A V2 panel needs a 16-column gap; without it the picture sits off centre.

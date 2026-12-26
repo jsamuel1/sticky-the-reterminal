@@ -75,8 +75,10 @@ int64_t g_heard = 0;       // when a read last got through to this model and bac
 // it as put down on what is there now, so it cannot tell. The picture it was made on
 // (vdev::picture) stays with it until the driver knows it is gone, and the press is
 // dropped once another card, rotation or lock state is there. The same card drawn
-// again may have moved its buttons: a swipe still works on it, a tap does not.
-std::string g_seen;        // of the press on the glass; empty: it is not late
+// again may have moved its buttons: a swipe still works on it, a tap does not. Nor does
+// a tap on a picture that was still being drawn (vdev::shown): nobody can tell yet
+// whose buttons those are.
+std::string g_seen;        // of the press on the glass; empty: it is what is there
 bool g_void = false;       // the rest of the last press is not for the glass
 Finger g_first, g_last;    // what the driver was told of this press
 constexpr int kTapPx = 40;  // more than the firmware lets a tap move
@@ -121,7 +123,8 @@ void touch_step() {
         }
         g_later.pop_front();
         const bool tap = std::max(std::abs(g_last.x - g_first.x), std::abs(g_last.y - g_first.y)) <= kTapPx;
-        if (!g_seen.empty() && (e.lands ? other_card(g_seen) : !e.f.down && tap && g_seen != vdev::picture())) {
+        if (!g_seen.empty() && (e.lands ? other_card(g_seen)
+                                        : !e.f.down && tap && (g_seen[0] == '~' || g_seen != vdev::picture()))) {
             drop_press();
             continue;
         }
@@ -364,6 +367,7 @@ std::string picture() {
     return std::to_string(tiny_display_card_gen()) + "/" + std::to_string(c ? (int)c->rotation() : 0) +
            (tiny_lock_is_locked() ? "/locked/" : "/open/") + tiny_display_current_card_id();
 }
+std::string shown() { return (glass_between() ? "~" : "") + picture(); }
 void touch(bool down, int x, int y, bool cut, const std::string &seen) {
     const bool was_down = g_pressed;
     g_pressed = down;
